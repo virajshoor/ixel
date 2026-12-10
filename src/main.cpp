@@ -13,6 +13,7 @@
 
 #include "backend.h"
 #include "cli.h"
+#include "cliprecorder.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -28,6 +29,9 @@ int main(int argc, char *argv[]) {
             break;
         }
     }
+
+    if (qEnvironmentVariableIsSet("IXEL_RECORD_MP4"))
+        qputenv("QT_QPA_PLATFORM", "offscreen");
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("ixel");
@@ -73,10 +77,13 @@ int main(int argc, char *argv[]) {
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
     // press the keys in OMARCHY_LOOK_KEYS through the window's Shortcuts,
-    // save it once it has settled, and quit.
-    if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
+    // capture it once it has settled, and quit.
+    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+    const QString recording = qEnvironmentVariable("IXEL_RECORD_MP4");
+    if (!shot.isEmpty() || !recording.isEmpty()) {
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
-        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2)
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        if (window && size.size() == 2)
             window->resize(size[0].toInt(), size[1].toInt());
         const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
         for (int i = 0; i < keys.size(); ++i) {
@@ -91,12 +98,41 @@ int main(int argc, char *argv[]) {
                 }
             });
         }
-        const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS") ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS") : 1500;
-        QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
-            if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
-                window->grabWindow().save(shot);
-            QCoreApplication::quit();
-        });
+        QString scriptedText = qEnvironmentVariable("IXEL_RECORD_TYPE");
+        if (!scriptedText.isEmpty()) {
+            scriptedText.replace("\\n", "\n");
+            const int interval = qEnvironmentVariableIsSet("IXEL_RECORD_TYPE_MS") ? qEnvironmentVariableIntValue("IXEL_RECORD_TYPE_MS") : 45;
+            auto *typeTimer = new QTimer(&app);
+            int typed = 0;
+            QObject::connect(typeTimer, &QTimer::timeout, &app, [&backend, scriptedText, typeTimer, typed]() mutable {
+                if (typed >= scriptedText.size()) {
+                    typeTimer->stop();
+                    return;
+                }
+                backend.insertText(scriptedText.mid(typed, 1));
+                ++typed;
+            });
+            const int startDelay = qEnvironmentVariableIsSet("IXEL_RECORD_TYPE_DELAY_MS") ? qEnvironmentVariableIntValue("IXEL_RECORD_TYPE_DELAY_MS") : 0;
+            QTimer::singleShot(startDelay, typeTimer, [typeTimer, interval] { typeTimer->start(interval); });
+        }
+        if (!recording.isEmpty() && window) {
+            const int fps = qEnvironmentVariableIsSet("IXEL_RECORD_FPS") ? qEnvironmentVariableIntValue("IXEL_RECORD_FPS") : 30;
+            const int milliseconds = qEnvironmentVariableIsSet("IXEL_RECORD_MS") ? qEnvironmentVariableIntValue("IXEL_RECORD_MS") : 5000;
+            auto *recorder = new ClipRecorder(window, recording, fps, milliseconds, &app);
+            QObject::connect(recorder, &ClipRecorder::finished, &app, [](bool ok, const QString &message) {
+                if (!ok)
+                    qWarning().noquote() << message;
+                QCoreApplication::exit(ok ? 0 : 1);
+            });
+            recorder->start();
+        } else if (!shot.isEmpty()) {
+            const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS") ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS") : 1500;
+            QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
+                if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
+                    window->grabWindow().save(shot);
+                QCoreApplication::quit();
+            });
+        }
     }
 
     return app.exec();

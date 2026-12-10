@@ -699,7 +699,7 @@ int Backend::replaceAll(const QString &needle, const QString &replacement, bool 
 void Backend::insertImageData(const QImage &image, const QString &sourceName) {
     if (image.isNull())
         return;
-    const QString name = QStringLiteral("ink-image-%1").arg(m_imageIndex++);
+    const QString name = QStringLiteral("ixel-image-%1").arg(m_imageIndex++);
     m_document->addResource(QTextDocument::ImageResource, QUrl(name), image);
 
     double width = image.width();

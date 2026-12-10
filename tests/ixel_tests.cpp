@@ -199,6 +199,8 @@ private slots:
         QVERIFY(loaded.html.contains("Heading"));
         QVERIFY(loaded.html.contains("bold"));
         QCOMPARE(loaded.images.size(), 1);
+        QVERIFY(loaded.html.contains("src=\"ixel-image://"));
+        QVERIFY(loaded.images.contains("ixel-image://1"));
         QVERIFY(loaded.html.contains("width=\"12\""));
         QVERIFY(loaded.html.contains("height=\"9\""));
     }
@@ -236,7 +238,7 @@ private slots:
         QVERIFY(image.save(png));
         opened.updateCursor(opened.document()->characterCount() - 1, opened.document()->characterCount() - 1, opened.document()->characterCount() - 1);
         QVERIFY2(opened.insertImage(png), qPrintable(opened.statusMessage()));
-        QVERIFY(opened.document()->toHtml().contains("ink-image"));
+        QVERIFY(opened.document()->toHtml().contains("ixel-image"));
 
         const QString video = dir.filePath("clip.mp4");
         QVERIFY(write(video, "not really a video, only a document object"));

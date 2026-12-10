@@ -41,6 +41,17 @@ The harness closes the app after each screenshot. No persistent server or instan
 ./build/ixel export input.docx output.pdf --json
 ```
 
+Record a real headless MP4 clip when screenshots are not enough. This uses the same offscreen window and writes through the local `ffmpeg` executable.
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+OMARCHY_LOOK_SIZE=1920x1080 OMARCHY_LOOK_KEYS="Ctrl+Shift+F" \
+IXEL_RECORD_MP4=/tmp/ixel.mp4 IXEL_RECORD_MS=5000 IXEL_RECORD_FPS=30 \
+./build/ixel /path/to/file.docx
+```
+
+`IXEL_RECORD_TYPE` can insert scripted text while recording; `IXEL_RECORD_TYPE_MS` sets the per-character interval and `IXEL_RECORD_TYPE_DELAY_MS` delays its start.
+
 ## Doctor
 
 Run this first when a result looks wrong.

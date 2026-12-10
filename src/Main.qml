@@ -557,7 +557,7 @@ ApplicationWindow {
                                 color: win.paperInk
                                 selectionColor: theme.accent
                                 selectedTextColor: theme.accentForeground
-                                placeholderText: backend.characterCount === 0 ? qsTr("Start writing. Paste images or video directly onto the page.") : ""
+                                placeholderText: editor.length === 0 ? qsTr("Start writing. Paste images or video directly onto the page.") : ""
                                 placeholderTextColor: "#9aa3af"
                                 background: Item {}
                                 Component.onCompleted: {

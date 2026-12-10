@@ -624,7 +624,7 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
         const QImage image = QImage::fromData(bytes);
         if (image.isNull())
             continue;
-        const QString resource = "docx-image-" + QString::number(imageIndex++);
+        const QString resource = "ixel-image://" + QString::number(imageIndex++);
         loaded->images.insert(resource, image);
         imageResources.insert(it.key(), resource);
         imageSizes.insert(it.key(), image.size());
