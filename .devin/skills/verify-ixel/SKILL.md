@@ -1,11 +1,11 @@
 ---
-name: verify-inknpixels
-description: Verify the Ink & Pixels Qt desktop editor and CLI with real builds, screenshots, document files, and format evidence. Use before shipping changes that affect editing, file conversion, PDF export, shortcuts, or app startup.
+name: verify-ixel
+description: Verify the Ixel Qt desktop editor and CLI with real builds, screenshots, document files, and format evidence. Use before shipping changes that affect editing, file conversion, PDF export, shortcuts, or app startup.
 ---
 
-# Verify Ink & Pixels
+# Verify Ixel
 
-Ink & Pixels has two user surfaces. The primary surface is the native Qt Quick document editor. The secondary surface is the display-free CLI embedded in the same binary.
+Ixel has two user surfaces. The primary surface is the native Qt Quick document editor. The secondary surface is the display-free CLI embedded in the same binary.
 
 ## Launch
 
@@ -18,27 +18,27 @@ bin/build
 Run the GUI offscreen through Omarchy's harness.
 
 ```sh
-omarchy agent look app --after 1 --size 1100x760 --out /tmp/inknpixels.png -- ./build/inknpixels
+omarchy agent look app --after 1 --size 1100x760 --out /tmp/ixel.png -- ./build/ixel
 ```
 
 Open a document by passing its path as the first positional argument.
 
 ```sh
-omarchy agent look app --after 1 --size 1100x760 --out /tmp/inknpixels.png -- ./build/inknpixels /path/to/file.docx
+omarchy agent look app --after 1 --size 1100x760 --out /tmp/ixel.png -- ./build/ixel /path/to/file.docx
 ```
 
 The harness sends application shortcuts with `--keys`. Example.
 
 ```sh
-omarchy agent look app --keys "Ctrl+Shift+F" --after 1 --size 1100x760 --out /tmp/inknpixels-focused.png -- ./build/inknpixels
+omarchy agent look app --keys "Ctrl+Shift+F" --after 1 --size 1100x760 --out /tmp/ixel-focused.png -- ./build/ixel
 ```
 
 The harness closes the app after each screenshot. No persistent server or instance remains. CLI invocations are short-lived.
 
 ```sh
-./build/inknpixels check input.docx --json
-./build/inknpixels convert input.md output.docx --json
-./build/inknpixels export input.docx output.pdf --json
+./build/ixel check input.docx --json
+./build/ixel convert input.md output.docx --json
+./build/ixel export input.docx output.pdf --json
 ```
 
 ## Doctor
@@ -46,9 +46,9 @@ The harness closes the app after each screenshot. No persistent server or instan
 Run this first when a result looks wrong.
 
 ```sh
-file ./build/inknpixels
-ldd ./build/inknpixels
-./build/inknpixels --version
+file ./build/ixel
+ldd ./build/ixel
+./build/ixel --version
 bin/test
 ```
 
@@ -56,10 +56,10 @@ The binary architecture must match `uname -m`. `ldd` must not print `not found`.
 
 ## Drive
 
-Use `.devin/skills/verify-inknpixels/verify.sh` for the proved end-to-end journey.
+Use `.devin/skills/verify-ixel/verify.sh` for the proved end-to-end journey.
 
 ```sh
-.devin/skills/verify-inknpixels/verify.sh
+.devin/skills/verify-ixel/verify.sh
 ```
 
 The helper performs the real user paths in order.
@@ -94,8 +94,8 @@ Proof standards. Exercise the real binary rather than a library-only substitute.
 
 The Omarchy harness exits the offscreen app itself. CLI commands exit by themselves. LibreOffice exits after conversion. No process cleanup is normally required. Evidence must remain in the timestamped directory. Scratch data lives inside that same evidence directory, so do not delete it when reporting a proof.
 
-If a manual run leaves a process behind, identify only the exact process started for verification and terminate that PID. Never kill by the generic process name `inknpixels`, because the user may have the real editor open.
+If a manual run leaves a process behind, identify only the exact process started for verification and terminate that PID. Never kill by the generic process name `ixel`, because the user may have the real editor open.
 
 ## Helpers
 
-- `.devin/skills/verify-inknpixels/verify.sh` is executable and is the canonical end-to-end proof.
+- `.devin/skills/verify-ixel/verify.sh` is executable and is the canonical end-to-end proof.

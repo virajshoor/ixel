@@ -1,21 +1,21 @@
 ---
 name: formally-verify-docx-package
-description: Formally check the Ink & Pixels DOCX package invariant with bounded exhaustive generated inputs. Use whenever changing src/documentio.cpp, src/ziputils.cpp, DOCX conversion, numbering, tables, links, images, or package relationships.
+description: Formally check the Ixel DOCX package invariant with bounded exhaustive generated inputs. Use whenever changing src/documentio.cpp, src/ziputils.cpp, DOCX conversion, numbering, tables, links, images, or package relationships.
 ---
 
 # Formally verify the DOCX package invariant
 
 ## Property and harm
 
-Every DOCX written by Ink & Pixels must be a structurally valid OOXML package. All XML must parse, package parts must have content types, relationship IDs must be unique, internal relationship targets must exist inside the package, document references must resolve to relationship IDs, and every list paragraph must resolve through a defined numbering level.
+Every DOCX written by Ixel must be a structurally valid OOXML package. All XML must parse, package parts must have content types, relationship IDs must be unique, internal relationship targets must exist inside the package, document references must resolve to relationship IDs, and every list paragraph must resolve through a defined numbering level.
 
-A break harms users in a direct way. Word, LibreOffice, or another editor can refuse the file, drop media, lose hyperlinks, or corrupt lists even when Ink & Pixels reports that saving succeeded.
+A break harms users in a direct way. Word, LibreOffice, or another editor can refuse the file, drop media, lose hyperlinks, or corrupt lists even when Ixel reports that saving succeeded.
 
 ## Why this checker
 
 No practical proof assistant or SMT-backed verifier runs directly against this Qt/C++ XML-writing code. The lightest verifier that fits is bounded exhaustive generated-input verification against the real binary. The checker enumerates the full Cartesian product inside two stated input layers rather than sampling handpicked cases.
 
-This is not a hand model of the writer. It generates real HTML input, runs `./build/inknpixels convert` through the production CLI and production `DocumentIO::writeDocx` path, and checks the real output package.
+This is not a hand model of the writer. It generates real HTML input, runs `./build/ixel convert` through the production CLI and production `DocumentIO::writeDocx` path, and checks the real output package.
 
 ## Bounds
 
@@ -40,7 +40,7 @@ Covered production code.
 - `src/ziputils.cpp`: `ZipUtils::writeArchive`.
 - `src/cli.cpp`: the production `convert` command path.
 
-Last confirmed sync commit: `3de1dfa` (`Build the Ink & Pixels document editor`). If any covered file changes after that commit, rerun this checker and review whether the corpus or invariants need to change. Move the sync commit forward only after confirming that the verification still describes the code at the newer commit.
+Last confirmed sync commit: `3de1dfa` (`Build the Ixel document editor`). If any covered file changes after that commit, rerun this checker and review whether the corpus or invariants need to change. Move the sync commit forward only after confirming that the verification still describes the code at the newer commit.
 
 ## Run
 

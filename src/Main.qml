@@ -12,7 +12,7 @@ ApplicationWindow {
     minimumWidth: 820
     minimumHeight: 560
     visible: true
-    title: backend.fileName + " — Ink & Pixels"
+    title: backend.fileName + " — Ixel"
     color: theme.background
 
     Material.theme: theme.light ? Material.Light : Material.Dark
@@ -118,7 +118,7 @@ ApplicationWindow {
                     Image {
                         Layout.preferredWidth: 30
                         Layout.preferredHeight: 30
-                        source: "qrc:/inknpixels.svg"
+                        source: "qrc:/ixel.svg"
                         sourceSize.width: 30
                         sourceSize.height: 30
                         fillMode: Image.PreserveAspectFit
@@ -1140,7 +1140,7 @@ ApplicationWindow {
             LayoutMirroring.childrenInherit: true
 
             Label {
-                text: qsTr("Ink & Pixels shortcuts")
+                text: qsTr("Ixel shortcuts")
                 font.pixelSize: 18
                 font.weight: Font.DemiBold
             }

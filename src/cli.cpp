@@ -15,16 +15,16 @@ namespace {
 
 QString usage() {
     return QStringLiteral(
-        "Ink & Pixels\n"
+        "Ixel\n"
         "\n"
         "GUI:\n"
-        "  inknpixels [document]\n"
+        "  ixel [document]\n"
         "\n"
         "Display-free commands:\n"
-        "  inknpixels check <document> [--json]\n"
-        "  inknpixels convert <input> <output> [--json]\n"
-        "  inknpixels export <input> <output.pdf> [--json]\n"
-        "  inknpixels --version\n");
+        "  ixel check <document> [--json]\n"
+        "  ixel convert <input> <output> [--json]\n"
+        "  ixel export <input> <output.pdf> [--json]\n"
+        "  ixel --version\n");
 }
 
 bool loadIntoDocument(const QString &path, QTextDocument *document, QString *error, int *imageCount = nullptr) {
@@ -46,7 +46,7 @@ bool loadIntoDocument(const QString &path, QTextDocument *document, QString *err
 }
 
 QJsonObject baseResult(const QString &command, bool ok) {
-    return {{"ok", ok}, {"command", command}, {"application", "Ink & Pixels"}};
+    return {{"ok", ok}, {"command", command}, {"application", "Ixel"}};
 }
 
 int finish(const QJsonObject &result, bool json, const QString &error = {}) {
@@ -70,7 +70,7 @@ int wordCount(const QTextDocument &document) {
 
 } // namespace
 
-int runInkPixelsCli(const QStringList &arguments, bool *handled) {
+int runIxelCli(const QStringList &arguments, bool *handled) {
     *handled = false;
     const QStringList args = arguments.mid(1);
     if (args.contains("--help") || args.contains("-h")) {
@@ -80,7 +80,7 @@ int runInkPixelsCli(const QStringList &arguments, bool *handled) {
     }
     if (args.contains("--version") || args.contains("-v")) {
         *handled = true;
-        std::cout << "inknpixels 0.1.0\n";
+        std::cout << "ixel 0.1.0\n";
         return 0;
     }
     if (args.isEmpty())

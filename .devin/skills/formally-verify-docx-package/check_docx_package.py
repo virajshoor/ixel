@@ -240,7 +240,7 @@ def main():
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[3]
-    binary = root / 'build' / 'inknpixels'
+    binary = root / 'build' / 'ixel'
     if not binary.exists():
         subprocess.run([str(root / 'bin' / 'build')], cwd=root, check=True)
 

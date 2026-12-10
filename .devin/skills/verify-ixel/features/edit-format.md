@@ -24,8 +24,8 @@ The editor behaves like a modern word processor for text entry, character and pa
 Preconditions: the repository builds with `bin/build`, and `bin/test` passes.
 
 - **Action:** run `bin/test`. **Observe:** `windowLoadsAndAnswersTheKeyboard`, `backendFormatsSelections`, and `backendWordCoreToolsWork` pass; these cover real QML loading, shortcuts, formatting operations, tables, links, nested-list indentation, symbols, and find/replace state.
-- **Action:** run `omarchy agent look app --after 1 --size 1100x760 --out <evidence>/editing.png -- ./build/inknpixels`. **Observe:** the screenshot shows the toolbar, page, placeholder text, and status bar without QML errors in the look log.
-- **Action:** run `omarchy agent look app --keys "F1" --after 1 --size 1100x760 --out <evidence>/help.png -- ./build/inknpixels`. **Observe:** the help sheet is visible and lists the editing shortcuts.
+- **Action:** run `omarchy agent look app --after 1 --size 1100x760 --out <evidence>/editing.png -- ./build/ixel`. **Observe:** the screenshot shows the toolbar, page, placeholder text, and status bar without QML errors in the look log.
+- **Action:** run `omarchy agent look app --keys "F1" --after 1 --size 1100x760 --out <evidence>/help.png -- ./build/ixel`. **Observe:** the help sheet is visible and lists the editing shortcuts.
 
 ## Gotchas
 

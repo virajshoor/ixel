@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Ink & Pixels
+Name=Ixel
 Comment=A clean Word-compatible document editor
-Exec=inknpixels %f
+Exec=ixel %f
 MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;text/html;text/plain;application/rtf;application/vnd.oasis.opendocument.text;
-Icon=inknpixels
+Icon=ixel
 Terminal=false
 Categories=Office;WordProcessor;
-StartupWMClass=inknpixels
+StartupWMClass=ixel

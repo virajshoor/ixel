@@ -20,8 +20,8 @@ Focused mode hides chrome and status UI so the page remains centered for writing
 
 Preconditions: Omarchy's offscreen app harness is available.
 
-- **Action:** run `omarchy agent look app --after 1 --size 1100x760 --out <evidence>/normal.png -- ./build/inknpixels`. **Observe:** normal chrome and toolbar are visible.
-- **Action:** run `omarchy agent look app --keys "Ctrl+Shift+F" --after 1 --size 1100x760 --out <evidence>/focused.png -- ./build/inknpixels`. **Observe:** chrome is hidden, the page remains centered, and the focused-mode hint is visible.
+- **Action:** run `omarchy agent look app --after 1 --size 1100x760 --out <evidence>/normal.png -- ./build/ixel`. **Observe:** normal chrome and toolbar are visible.
+- **Action:** run `omarchy agent look app --keys "Ctrl+Shift+F" --after 1 --size 1100x760 --out <evidence>/focused.png -- ./build/ixel`. **Observe:** chrome is hidden, the page remains centered, and the focused-mode hint is visible.
 - **Action:** compare the two files with `cmp -s`. **Observe:** they differ; identical screenshots mean the shortcut did not reach the application.
 - **Action:** capture `--size 820x620`. **Observe:** toolbar groups wrap rather than overflowing horizontally.
 

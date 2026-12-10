@@ -14,15 +14,15 @@ Users can export static PDFs, print through the native print dialog, and produce
 
 - Click `PDF` or press `Ctrl+Shift+P` to export a PDF.
 - Choose `Format → Print…` or press `Ctrl+P` to print.
-- Use `./build/inknpixels export input.docx output.pdf --json` from a terminal.
+- Use `./build/ixel export input.docx output.pdf --json` from a terminal.
 
 ## Driving it with omarchy-look-and-cli
 
 Preconditions: the baseline helper has generated a DOCX in its evidence directory.
 
-- **Action:** run `.devin/skills/verify-inknpixels/verify.sh`. **Observe:** `exported.pdf` starts with `%PDF-`, has nontrivial size, and `lo-out/roundtrip.pdf` exists.
-- **Action:** run `./build/inknpixels --version`. **Observe:** the output is `inknpixels 0.1.0` and exit status is zero.
-- **Action:** run `./build/inknpixels check <document> --json`. **Observe:** JSON includes `ok`, `words`, `characters`, and `images`.
+- **Action:** run `.devin/skills/verify-ixel/verify.sh`. **Observe:** `exported.pdf` starts with `%PDF-`, has nontrivial size, and `lo-out/roundtrip.pdf` exists.
+- **Action:** run `./build/ixel --version`. **Observe:** the output is `ixel 0.1.0` and exit status is zero.
+- **Action:** run `./build/ixel check <document> --json`. **Observe:** JSON includes `ok`, `words`, `characters`, and `images`.
 - **Action:** in Qt tests, inspect `backendSavesOpensMediaAndExportsPdf`. **Observe:** it waits for asynchronous PDF output and requires a real file.
 
 ## Gotchas

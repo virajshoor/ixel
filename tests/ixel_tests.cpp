@@ -168,7 +168,7 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
 
 } // namespace
 
-class InkPixelsTests : public QObject {
+class IxelTests : public QObject {
     Q_OBJECT
 
 private slots:
@@ -594,5 +594,5 @@ private slots:
     }
 };
 
-QTEST_MAIN(InkPixelsTests)
-#include "inknpixels_tests.moc"
+QTEST_MAIN(IxelTests)
+#include "ixel_tests.moc"

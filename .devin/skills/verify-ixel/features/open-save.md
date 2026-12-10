@@ -21,10 +21,10 @@ The app opens and saves DOCX, legacy DOC, ODT, RTF, HTML, Markdown, and plain te
 
 Preconditions: LibreOffice is installed for legacy formats, and the baseline verification helper has built the binary.
 
-- **Action:** run `.devin/skills/verify-inknpixels/verify.sh`. **Observe:** `convert.json` reports success, `roundtrip.docx` exists, and `unzip.log` ends with no errors.
+- **Action:** run `.devin/skills/verify-ixel/verify.sh`. **Observe:** `convert.json` reports success, `roundtrip.docx` exists, and `unzip.log` ends with no errors.
 - **Action:** inspect the helper evidence with `python3` or `unzip -l <evidence>/roundtrip.docx`. **Observe:** required OOXML parts are present and relationship targets resolve.
-- **Action:** run `./build/inknpixels convert <input.docx> <output.odt> --json`. **Observe:** JSON success and a nonzero ODT file. This path requires the headless LibreOffice fallback.
-- **Action:** open a generated DOCX with `omarchy agent look app --after 1 --size 1100x760 --out <evidence>/opened.png -- ./build/inknpixels <input.docx>`. **Observe:** the document content is visible in the screenshot.
+- **Action:** run `./build/ixel convert <input.docx> <output.odt> --json`. **Observe:** JSON success and a nonzero ODT file. This path requires the headless LibreOffice fallback.
+- **Action:** open a generated DOCX with `omarchy agent look app --after 1 --size 1100x760 --out <evidence>/opened.png -- ./build/ixel <input.docx>`. **Observe:** the document content is visible in the screenshot.
 
 ## Gotchas
 

@@ -1,4 +1,4 @@
-// inknpixels — one line on what it does.
+// ixel — one line on what it does.
 
 #include <QGuiApplication>
 #include <QFileInfo>
@@ -30,19 +30,19 @@ int main(int argc, char *argv[]) {
     }
 
     QGuiApplication app(argc, argv);
-    app.setApplicationName("inknpixels");
+    app.setApplicationName("ixel");
     app.setApplicationVersion("0.1.0");
 
     bool cliHandled = false;
-    const int cliResult = runInkPixelsCli(app.arguments(), &cliHandled);
+    const int cliResult = runIxelCli(app.arguments(), &cliHandled);
     if (cliHandled)
         return cliResult;
 
-    // Matches the window to inknpixels.desktop, so the compositor (Wayland app_id)
+    // Matches the window to ixel.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
     // a run from build/, and needs qt6-svg's icon engine.
-    app.setDesktopFileName("inknpixels");
-    app.setWindowIcon(QIcon::fromTheme("inknpixels", QIcon(":/inknpixels.svg")));
+    app.setDesktopFileName("ixel");
+    app.setWindowIcon(QIcon::fromTheme("ixel", QIcon(":/ixel.svg")));
 
     QQuickStyle::setStyle("Material");
 

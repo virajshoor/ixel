@@ -22,7 +22,7 @@ Users can paste, drop, or insert images and videos; images become document resou
 Preconditions: the app builds and the unit suite passes.
 
 - **Action:** run `bin/test`. **Observe:** `backendSavesOpensMediaAndExportsPdf` passes, proving image insertion, video object insertion, save/open, and PDF export behavior.
-- **Action:** create an image-backed document through the CLI or test fixture, then open it with `omarchy agent look app --after 1 --size 1100x760 --out <evidence>/media.png -- ./build/inknpixels <document.docx>`. **Observe:** the image appears on the page in the screenshot.
+- **Action:** create an image-backed document through the CLI or test fixture, then open it with `omarchy agent look app --after 1 --size 1100x760 --out <evidence>/media.png -- ./build/ixel <document.docx>`. **Observe:** the image appears on the page in the screenshot.
 - **Action:** inspect the DOCX in the evidence directory. **Observe:** image bytes exist under `word/media/` and the drawing relationship resolves.
 
 ## Gotchas

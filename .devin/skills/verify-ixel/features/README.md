@@ -1,15 +1,15 @@
-# Ink & Pixels verification map
+# Ixel verification map
 
-This directory is the maintained source for verifying user-facing behavior in Ink & Pixels. Read this index before driving the app, then use the matching feature file as the recipe.
+This directory is the maintained source for verifying user-facing behavior in Ixel. Read this index before driving the app, then use the matching feature file as the recipe.
 
 ## Baseline preconditions
 
 - Build from the repository root with `bin/build`.
-- Use `./build/inknpixels`, never an installed copy, unless the task is explicitly install verification.
+- Use `./build/ixel`, never an installed copy, unless the task is explicitly install verification.
 - Run GUI checks through `omarchy agent look app`; do not drive the user's live desktop.
 - Put mutable inputs and outputs in a fresh timestamped evidence directory.
 - Run LibreOffice only headless and only with `-env:UserInstallation=file://<isolated-evidence-path>`.
-- Run `.devin/skills/verify-inknpixels/verify.sh` for the baseline end-to-end journey before feature-specific exploration.
+- Run `.devin/skills/verify-ixel/verify.sh` for the baseline end-to-end journey before feature-specific exploration.
 
 ## Driving conventions
 
