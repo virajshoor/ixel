@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ink & Pixels
+Comment=A clean Word-compatible document editor
+Exec=inknpixels %f
+MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;text/html;text/plain;application/rtf;application/vnd.oasis.opendocument.text;
+Icon=inknpixels
+Terminal=false
+Categories=Office;WordProcessor;
+StartupWMClass=inknpixels

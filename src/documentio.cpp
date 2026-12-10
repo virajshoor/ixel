@@ -1,0 +1,906 @@
+#include "documentio.h"
+
+#include "mediaformat.h"
+#include "ziputils.h"
+
+#include <QAbstractTextDocumentLayout>
+#include <QBuffer>
+#include <QDomDocument>
+#include <QFileInfo>
+#include <QHash>
+#include <QImage>
+#include <QPageLayout>
+#include <QPageSize>
+#include <QPdfWriter>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTextBlock>
+#include <QTextCharFormat>
+#include <QTextDocumentFragment>
+#include <QTextFrame>
+#include <QTextImageFormat>
+#include <QTextList>
+#include <QTextTable>
+#include <QUrl>
+#include <QtMath>
+
+namespace {
+
+using MediaFormat::VideoTitleProperty;
+
+QString xmlEscape(const QString &text) {
+    QString escaped = text;
+    escaped.replace('&', "&amp;");
+    escaped.replace('<', "&lt;");
+    escaped.replace('>', "&gt;");
+    escaped.replace('"', "&quot;");
+    return escaped;
+}
+
+QString htmlEscape(const QString &text) {
+    QString escaped = text;
+    escaped.replace('&', "&amp;");
+    escaped.replace('<', "&lt;");
+    escaped.replace('>', "&gt;");
+    escaped.replace('\"', "&quot;");
+    return escaped;
+}
+
+QString colorName(const QColor &color) {
+    return color.isValid() ? color.name(QColor::HexRgb).mid(1).toUpper() : QString();
+}
+
+QImage resourceImage(QTextDocument *document, const QString &name) {
+    const QVariant resource = document->resource(QTextDocument::ImageResource, QUrl(name));
+    if (resource.canConvert<QImage>())
+        return resource.value<QImage>();
+    if (resource.canConvert<QPixmap>())
+        return resource.value<QPixmap>().toImage();
+    return {};
+}
+
+QByteArray pngBytes(const QImage &image) {
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return bytes;
+}
+
+QString alignmentValue(Qt::Alignment alignment) {
+    if (alignment & Qt::AlignHCenter)
+        return "center";
+    if (alignment & Qt::AlignRight)
+        return "right";
+    if (alignment & Qt::AlignJustify)
+        return "both";
+    return {};
+}
+
+QString runProperties(const QTextCharFormat &format) {
+    QString properties;
+    const QString family = format.fontFamilies().toStringList().value(0);
+    if (!family.isEmpty())
+        properties += "<w:rFonts w:ascii=\"" + xmlEscape(family) + "\" w:hAnsi=\"" + xmlEscape(family) + "\" w:cs=\"" + xmlEscape(family) + "\"/>";
+    if (format.fontWeight() >= QFont::Bold)
+        properties += "<w:b/><w:bCs/>";
+    if (format.fontItalic())
+        properties += "<w:i/><w:iCs/>";
+    if (format.fontUnderline())
+        properties += "<w:u w:val=\"single\"/>";
+    if (format.fontStrikeOut())
+        properties += "<w:strike/>";
+    if (format.fontPointSize() > 0) {
+        const int halfPoints = qRound(format.fontPointSize() * 2);
+        properties += "<w:sz w:val=\"" + QString::number(halfPoints) + "\"/><w:szCs w:val=\"" + QString::number(halfPoints) + "\"/>";
+    }
+    if (format.foreground().style() != Qt::NoBrush) {
+        const QString color = colorName(format.foreground().color());
+        if (!color.isEmpty())
+            properties += "<w:color w:val=\"" + color + "\"/>";
+    }
+    if (format.background().style() != Qt::NoBrush) {
+        const QString color = colorName(format.background().color());
+        if (!color.isEmpty())
+            properties += "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"" + color + "\"/>";
+    }
+    if (format.verticalAlignment() == QTextCharFormat::AlignSuperScript)
+        properties += "<w:vertAlign w:val=\"superscript\"/>";
+    else if (format.verticalAlignment() == QTextCharFormat::AlignSubScript)
+        properties += "<w:vertAlign w:val=\"subscript\"/>";
+    return properties.isEmpty() ? QString() : "<w:rPr>" + properties + "</w:rPr>";
+}
+
+int inferredHeadingLevel(const QTextBlock &block) {
+    const int explicitLevel = block.blockFormat().headingLevel();
+    if (explicitLevel > 0)
+        return explicitLevel;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment fragment = it.fragment();
+        if (!fragment.isValid() || fragment.text().trimmed().isEmpty())
+            continue;
+        const QTextCharFormat format = fragment.charFormat();
+        const double size = format.fontPointSize();
+        if (format.fontWeight() >= QFont::Bold && size >= 22)
+            return 1;
+        if (format.fontWeight() >= QFont::Bold && size >= 16)
+            return 2;
+        if (format.fontWeight() >= QFont::Bold && size >= 13)
+            return 3;
+        break;
+    }
+    return 0;
+}
+
+struct DocxWriteContext {
+    QHash<QString, QByteArray> files;
+    QString relationships;
+    int imageIndex = 1;
+    int relationshipIndex = 10;
+    bool usesNumbering = false;
+};
+
+QString imageRun(DocxWriteContext *context, QTextDocument *document, const QTextImageFormat &format) {
+    const QImage image = resourceImage(document, format.name());
+    if (image.isNull())
+        return {};
+    const QString fileName = "image" + QString::number(context->imageIndex) + ".png";
+    const QString relationship = "rId" + QString::number(context->relationshipIndex++);
+    context->files.insert("word/media/" + fileName, pngBytes(image));
+    context->relationships += "<Relationship Id=\"" + relationship + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/" + fileName + "\"/>";
+
+    double width = format.width() > 0 ? format.width() : image.width();
+    double height = format.height() > 0 ? format.height() : image.height();
+    if (width <= 0)
+        width = 320;
+    if (height <= 0)
+        height = width * image.height() / qMax(1, image.width());
+    const int cx = qRound(width * 9525);
+    const int cy = qRound(height * 9525);
+    const int id = context->imageIndex + 100;
+    ++context->imageIndex;
+
+    return "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">"
+           "<wp:extent cx=\"" + QString::number(cx) + "\" cy=\"" + QString::number(cy) + "\"/>"
+           "<wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>"
+           "<wp:docPr id=\"" + QString::number(id) + "\" name=\"Picture " + QString::number(id) + "\"/>"
+           "<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>"
+           "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic>"
+           "<pic:nvPicPr><pic:cNvPr id=\"" + QString::number(id) + "\" name=\"" + xmlEscape(fileName) + "\"/><pic:cNvPicPr/></pic:nvPicPr>"
+           "<pic:blipFill><a:blip r:embed=\"" + relationship + "\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"
+           "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"" + QString::number(cx) + "\" cy=\"" + QString::number(cy) + "\"/></a:xfrm>"
+           "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>"
+           "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>";
+}
+
+QString textRun(const QTextCharFormat &format, const QString &text) {
+    const QString properties = runProperties(format);
+    QString runContent;
+    for (int i = 0; i < text.size(); ++i) {
+        const QChar c = text[i];
+        if (c == '\t') {
+            runContent += "<w:tab/>";
+            continue;
+        }
+        if (c == QChar(0x2028) || c == '\n') {
+            runContent += "<w:br/>";
+            continue;
+        }
+        int end = i + 1;
+        while (end < text.size() && text[end] != '\t' && text[end] != QChar(0x2028) && text[end] != '\n')
+            ++end;
+        const QString piece = text.mid(i, end - i);
+        runContent += "<w:t xml:space=\"preserve\">" + xmlEscape(piece) + "</w:t>";
+        i = end - 1;
+    }
+    if (runContent.isEmpty())
+        return {};
+    return "<w:r>" + properties + runContent + "</w:r>";
+}
+
+QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const QTextBlock &block) {
+    const QTextBlockFormat blockFormat = block.blockFormat();
+    QString paragraphProperties;
+    const int heading = inferredHeadingLevel(block);
+    if (heading > 0)
+        paragraphProperties += "<w:pStyle w:val=\"Heading" + QString::number(qMin(heading, 3)) + "\"/>";
+    if (QTextList *list = block.textList()) {
+        context->usesNumbering = true;
+        const QTextListFormat listFormat = list->format();
+        const bool ordered = listFormat.style() == QTextListFormat::ListDecimal;
+        const int listLevel = qBound(0, listFormat.indent() - 1, 8);
+        paragraphProperties += "<w:numPr><w:ilvl w:val=\"" + QString::number(listLevel) + "\"/><w:numId w:val=\"" + QString::number(ordered ? 2 : 1) + "\"/></w:numPr>";
+    }
+    const QString alignment = alignmentValue(blockFormat.alignment());
+    if (!alignment.isEmpty())
+        paragraphProperties += "<w:jc w:val=\"" + alignment + "\"/>";
+    const int before = qRound(blockFormat.topMargin() * 15);
+    const int after = qRound(blockFormat.bottomMargin() * 15);
+    const bool proportionalLine = blockFormat.lineHeightType() == QTextBlockFormat::ProportionalHeight && blockFormat.lineHeight() > 0;
+    if (before || after || proportionalLine) {
+        paragraphProperties += "<w:spacing w:before=\"" + QString::number(qMax(0, before)) + "\" w:after=\"" + QString::number(qMax(0, after)) + "\"";
+        if (proportionalLine)
+            paragraphProperties += " w:line=\"" + QString::number(qRound(blockFormat.lineHeight() * 2.4)) + "\" w:lineRule=\"auto\"";
+        paragraphProperties += "/>";
+    }
+    if (blockFormat.indent() > 0)
+        paragraphProperties += "<w:ind w:left=\"" + QString::number(blockFormat.indent() * 360) + "\"/>";
+    if (blockFormat.pageBreakPolicy() & QTextFormat::PageBreak_AlwaysBefore)
+        paragraphProperties += "<w:pageBreakBefore/>";
+
+    QString runs;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment fragment = it.fragment();
+        if (!fragment.isValid())
+            continue;
+        const QTextCharFormat format = fragment.charFormat();
+        if (format.isImageFormat()) {
+            runs += imageRun(context, document, format.toImageFormat());
+            continue;
+        }
+        if (format.objectType() >= QTextFormat::UserObject) {
+            const QString title = format.property(VideoTitleProperty).toString().isEmpty()
+                ? QStringLiteral("embedded video")
+                : format.property(VideoTitleProperty).toString();
+            runs += textRun(format, QStringLiteral("[Video: %1]").arg(title));
+            continue;
+        }
+        QString run = textRun(format, fragment.text());
+        if (!run.isEmpty() && format.isAnchor() && !format.anchorHref().isEmpty()) {
+            const QString relationship = "rId" + QString::number(context->relationshipIndex++);
+            context->relationships += "<Relationship Id=\"" + relationship + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"" + xmlEscape(format.anchorHref()) + "\" TargetMode=\"External\"/>";
+            run = "<w:hyperlink r:id=\"" + relationship + "\">" + run + "</w:hyperlink>";
+        }
+        runs += run;
+    }
+
+    return "<w:p>" + (paragraphProperties.isEmpty() ? QString() : "<w:pPr>" + paragraphProperties + "</w:pPr>") + runs + "</w:p>";
+}
+
+QString tableXml(DocxWriteContext *context, QTextDocument *document, QTextTable *table) {
+    const int columns = qMax(1, table->columns());
+    QString xml = "<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblBorders>";
+    const QString borderColor = colorName(table->format().borderBrush().color());
+    const QString color = borderColor.isEmpty() ? QStringLiteral("9CA3AF") : borderColor;
+    for (const char *side : {"top", "left", "bottom", "right", "insideH", "insideV"})
+        xml += "<w:" + QString::fromLatin1(side) + " w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"" + color + "\"/>";
+    xml += "</w:tblBorders><w:tblCellMar><w:top w:w=\"100\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>";
+    const int width = 9360 / columns;
+    for (int column = 0; column < columns; ++column)
+        xml += "<w:gridCol w:w=\"" + QString::number(width) + "\"/>";
+    xml += "</w:tblGrid>";
+
+    for (int row = 0; row < table->rows(); ++row) {
+        xml += "<w:tr>";
+        for (int column = 0; column < columns; ++column) {
+            const QTextTableCell cell = table->cellAt(row, column);
+            xml += "<w:tc><w:tcPr><w:tcW w:w=\"" + QString::number(width) + "\" w:type=\"dxa\"/>";
+            if (cell.columnSpan() > 1)
+                xml += "<w:gridSpan w:val=\"" + QString::number(cell.columnSpan()) + "\"/>";
+            if (cell.rowSpan() > 1)
+                xml += "<w:vMerge w:val=\"restart\"/>";
+            xml += "</w:tcPr>";
+            bool wroteParagraph = false;
+            for (auto it = cell.begin(); !it.atEnd(); ++it) {
+                const QTextBlock block = it.currentBlock();
+                if (block.isValid()) {
+                    xml += paragraphXml(context, document, block);
+                    wroteParagraph = true;
+                }
+            }
+            if (!wroteParagraph)
+                xml += "<w:p/>";
+            xml += "</w:tc>";
+        }
+        xml += "</w:tr>";
+    }
+    xml += "</w:tbl>";
+    return xml;
+}
+
+QString stylesXml() {
+    return R"XML(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos" w:cs="Aptos"/><w:sz w:val="23"/><w:szCs w:val="23"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="360" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="48"/><w:szCs w:val="48"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="280" w:after="100"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/><w:szCs w:val="36"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="220" w:after="80"/><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/><w:sz w:val="29"/><w:szCs w:val="29"/></w:rPr></w:style>
+</w:styles>)XML";
+}
+
+QString numberingXml() {
+    QString xml;
+    const QStringList bullets = {"•", "o", "▪", "•", "o", "▪", "•", "o", "▪"};
+    for (int level = 0; level < 9; ++level) {
+        const QString n = QString::number(level);
+        const int indent = 720 * (level + 1);
+        xml += "<w:lvl w:ilvl=\"" + n + "\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"" + xmlEscape(bullets[level]) + "\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"" + QString::number(indent) + "\" w:hanging=\"360\"/></w:pPr></w:lvl>";
+    }
+    const QString bulletLevels = xml;
+    xml.clear();
+    for (int level = 0; level < 9; ++level) {
+        const QString n = QString::number(level);
+        const int indent = 720 * (level + 1);
+        xml += "<w:lvl w:ilvl=\"" + n + "\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%" + QString::number(level + 1) + ".\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"" + QString::number(indent) + "\" w:hanging=\"360\"/></w:pPr></w:lvl>";
+    }
+    const QString orderedLevels = xml;
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+        "<w:abstractNum w:abstractNumId=\"1\"><w:multiLevelType w:val=\"multilevel\"/>" + bulletLevels + "</w:abstractNum>"
+        "<w:abstractNum w:abstractNumId=\"2\"><w:multiLevelType w:val=\"multilevel\"/>" + orderedLevels + "</w:abstractNum>"
+        "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"2\"/></w:num></w:numbering>";
+}
+
+QDomElement firstDescendant(const QDomElement &element, const QString &localName) {
+    for (QDomElement child = element.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
+        if (child.localName() == localName || child.tagName() == localName)
+            return child;
+        const QDomElement nested = firstDescendant(child, localName);
+        if (!nested.isNull())
+            return nested;
+    }
+    return {};
+}
+
+QString boolAttribute(const QDomElement &element) {
+    const QString value = element.attribute("w:val", element.attribute("val"));
+    return (value.isEmpty() || value == "1" || value == "true" || value == "on") ? QStringLiteral("yes") : QString();
+}
+
+QString readRun(const QDomElement &run, const QHash<QString, QString> &imageResources, const QHash<QString, QSize> &imageSizes) {
+    QString content;
+    QString prefix;
+    QString suffix;
+    QStringList styles;
+
+    const QDomElement properties = run.firstChildElement();
+    for (QDomElement node = properties; !node.isNull(); node = node.nextSiblingElement()) {
+        if (node.localName() != "rPr")
+            continue;
+        for (QDomElement property = node.firstChildElement(); !property.isNull(); property = property.nextSiblingElement()) {
+            const QString name = property.localName();
+            if (name == "b" && !boolAttribute(property).isEmpty()) {
+                prefix += "<b>"; suffix.prepend("</b>");
+            } else if (name == "i" && !boolAttribute(property).isEmpty()) {
+                prefix += "<i>"; suffix.prepend("</i>");
+            } else if (name == "u" && !boolAttribute(property).isEmpty()) {
+                prefix += "<u>"; suffix.prepend("</u>");
+            } else if (name == "strike" && !boolAttribute(property).isEmpty()) {
+                prefix += "<s>"; suffix.prepend("</s>");
+            } else if (name == "color") {
+                const QString color = property.attribute("w:val", property.attribute("val"));
+                if (!color.isEmpty() && color != "auto")
+                    styles << "color:#" + color;
+            } else if (name == "shd") {
+                const QString fill = property.attribute("w:fill", property.attribute("fill"));
+                if (!fill.isEmpty() && fill != "auto")
+                    styles << "background-color:#" + fill;
+            } else if (name == "highlight") {
+                const QString fill = property.attribute("w:val", property.attribute("val"));
+                if (!fill.isEmpty() && fill != "none")
+                    styles << "background-color:" + fill;
+            } else if (name == "sz") {
+                bool ok = false;
+                const double points = property.attribute("w:val", property.attribute("val")).toDouble(&ok) / 2;
+                if (ok && points > 0)
+                    styles << "font-size:" + QString::number(points) + "pt";
+            } else if (name == "rFonts") {
+                const QString family = property.attribute("w:ascii", property.attribute("ascii"));
+                if (!family.isEmpty())
+                    styles << "font-family:'" + QString(family).remove('\'') + "'";
+            } else if (name == "vertAlign") {
+                const QString alignment = property.attribute("w:val", property.attribute("val"));
+                if (alignment == "superscript") {
+                    prefix += "<sup>"; suffix.prepend("</sup>");
+                } else if (alignment == "subscript") {
+                    prefix += "<sub>"; suffix.prepend("</sub>");
+                }
+            }
+        }
+    }
+
+    for (QDomNode child = run.firstChild(); !child.isNull(); child = child.nextSibling()) {
+        if (!child.isElement())
+            continue;
+        const QDomElement element = child.toElement();
+        const QString name = element.localName();
+        if (name == "t") {
+            content += htmlEscape(element.text());
+        } else if (name == "tab") {
+            content += "&nbsp;&nbsp;&nbsp;&nbsp;";
+        } else if (name == "br" || name == "cr") {
+            content += "<br/>";
+        } else if (name == "drawing") {
+            const QDomElement blip = firstDescendant(element, "blip");
+            const QString id = blip.attribute("r:embed", blip.attribute("embed"));
+            if (!id.isEmpty() && imageResources.contains(id)) {
+                QString attributes;
+                const QDomElement extent = firstDescendant(element, "extent");
+                QSize size = imageSizes.value(id);
+                bool wideEnough = false;
+                const int cx = extent.attribute("cx").toInt(&wideEnough);
+                bool highEnough = false;
+                const int cy = extent.attribute("cy").toInt(&highEnough);
+                if (wideEnough && highEnough && cx > 0 && cy > 0)
+                    size = QSize(qRound(cx / 9525.0), qRound(cy / 9525.0));
+                if (!size.isEmpty())
+                    attributes += " width=\"" + QString::number(size.width()) + "\" height=\"" + QString::number(size.height()) + "\"";
+                content += "<img src=\"" + imageResources.value(id) + "\"" + attributes + "/>";
+            }
+        }
+    }
+
+    if (!styles.isEmpty())
+        return "<span style=\"" + styles.join(";") + "\">" + prefix + content + suffix + "</span>";
+    return prefix + content + suffix;
+}
+
+QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString> &imageResources, const QHash<QString, QSize> &imageSizes,
+                      const QHash<QString, QString> &relationshipTargets, const QHash<QString, bool> &orderedByNumLevel,
+                      bool *listItem, bool *orderedList, int *listLevel) {
+    *listItem = false;
+    *orderedList = false;
+    *listLevel = 0;
+    int heading = 0;
+    bool pageBreakBefore = false;
+    int lineHeightPercent = 0;
+    int blockIndent = 0;
+    double marginBefore = 0;
+    double marginAfter = 0;
+    QString alignment;
+    QString content;
+
+    for (QDomElement child = paragraph.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
+        if (child.localName() == "pPr") {
+            for (QDomElement property = child.firstChildElement(); !property.isNull(); property = property.nextSiblingElement()) {
+                if (property.localName() == "pStyle") {
+                    const QString style = property.attribute("w:val", property.attribute("val")).toLower();
+                    if (style.startsWith("heading"))
+                        heading = style.mid(7).toInt();
+                } else if (property.localName() == "jc") {
+                    const QString value = property.attribute("w:val", property.attribute("val"));
+                    alignment = value == "both" ? "justify" : value;
+                } else if (property.localName() == "numPr") {
+                    *listItem = true;
+                    QString numId;
+                    for (QDomElement number = property.firstChildElement(); !number.isNull(); number = number.nextSiblingElement()) {
+                        if (number.localName() == "numId")
+                            numId = number.attribute("w:val", number.attribute("val"));
+                        else if (number.localName() == "ilvl")
+                            *listLevel = qBound(0, number.attribute("w:val", number.attribute("val")).toInt(), 8);
+                    }
+                    *orderedList = orderedByNumLevel.value(numId + ":" + QString::number(*listLevel), false);
+                } else if (property.localName() == "pageBreakBefore") {
+                    pageBreakBefore = true;
+                } else if (property.localName() == "spacing") {
+                    bool ok = false;
+                    const int line = property.attribute("w:line", property.attribute("line")).toInt(&ok);
+                    if (ok && line > 0)
+                        lineHeightPercent = qBound(40, qRound(line / 2.4), 400);
+                    bool beforeOk = false;
+                    const int before = property.attribute("w:before", property.attribute("before")).toInt(&beforeOk);
+                    if (beforeOk)
+                        marginBefore = before / 15.0;
+                    bool afterOk = false;
+                    const int after = property.attribute("w:after", property.attribute("after")).toInt(&afterOk);
+                    if (afterOk)
+                        marginAfter = after / 15.0;
+                } else if (property.localName() == "ind") {
+                    bool ok = false;
+                    const int left = property.attribute("w:left", property.attribute("left")).toInt(&ok);
+                    if (ok && left > 0)
+                        blockIndent = qBound(1, qRound(left / 360.0), 8);
+                }
+            }
+        } else if (child.localName() == "r") {
+            content += readRun(child, imageResources, imageSizes);
+        } else if (child.localName() == "hyperlink") {
+            QString linked;
+            for (QDomElement run = child.firstChildElement(); !run.isNull(); run = run.nextSiblingElement())
+                if (run.localName() == "r")
+                    linked += readRun(run, imageResources, imageSizes);
+            const QString target = relationshipTargets.value(child.attribute("r:id", child.attribute("id")));
+            content += target.isEmpty() ? linked : "<a href=\"" + target + "\">" + linked + "</a>";
+        }
+    }
+
+    if (*listItem)
+        return content;
+
+    QString tag = "p";
+    if (heading >= 1 && heading <= 4)
+        tag = "h" + QString::number(heading);
+    QString attributes = alignment.isEmpty() ? QString() : " align=\"" + alignment + "\"";
+    QStringList css;
+    if (pageBreakBefore)
+        css << "page-break-before:always";
+    if (lineHeightPercent > 0)
+        css << "line-height:" + QString::number(lineHeightPercent) + "%";
+    if (marginBefore > 0)
+        css << "margin-top:" + QString::number(marginBefore) + "px";
+    if (marginAfter > 0)
+        css << "margin-bottom:" + QString::number(marginAfter) + "px";
+    if (blockIndent > 0)
+        css << "-qt-block-indent:" + QString::number(blockIndent);
+    if (!css.isEmpty())
+        attributes += " style=\"" + css.join(";") + "\"";
+    return "<" + tag + attributes + ">" + content + "</" + tag + ">";
+}
+
+struct HtmlBodyItem {
+    bool listItem = false;
+    bool ordered = false;
+    int level = 0;
+    QString html;
+};
+
+QString renderListItems(const QVector<HtmlBodyItem> &items, int *index, int level) {
+    const bool ordered = items.at(*index).ordered;
+    QString html = ordered ? "<ol>" : "<ul>";
+    while (*index < items.size()) {
+        const HtmlBodyItem &item = items.at(*index);
+        if (!item.listItem || item.level < level || (item.level == level && item.ordered != ordered))
+            break;
+        if (item.level > level) {
+            html += renderListItems(items, index, item.level);
+            continue;
+        }
+
+        html += "<li>" + item.html;
+        ++*index;
+        while (*index < items.size() && items.at(*index).listItem && items.at(*index).level > level)
+            html += renderListItems(items, index, items.at(*index).level);
+        html += "</li>";
+    }
+    html += ordered ? "</ol>" : "</ul>";
+    return html;
+}
+
+bool convertWithLibreOffice(const QString &input, const QString &outputDirectory, const QString &format, QString *error) {
+    const QString program = QStandardPaths::findExecutable("lowriter").isEmpty()
+        ? QStandardPaths::findExecutable("libreoffice")
+        : QStandardPaths::findExecutable("lowriter");
+    if (program.isEmpty()) {
+        if (error) *error = QStringLiteral("Legacy Office conversion needs LibreOffice installed (the UI is never launched).");
+        return false;
+    }
+    QProcess process;
+    process.start(program, {"--headless", "--convert-to", format, "--outdir", outputDirectory, input});
+    if (!process.waitForStarted(5000)) {
+        if (error) *error = process.errorString();
+        return false;
+    }
+    if (!process.waitForFinished(60000) || process.exitCode() != 0) {
+        if (error) *error = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
+        if (error && error->isEmpty()) *error = QStringLiteral("LibreOffice could not convert the document.");
+        return false;
+    }
+    return true;
+}
+
+bool writeBytesAtomically(const QString &path, const QByteArray &bytes, QString *error) {
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        if (error) *error = file.errorString();
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *error) {
+    ZipUtils::Archive archive;
+    if (!ZipUtils::readArchive(path, &archive, error))
+        return false;
+    const QByteArray documentXml = archive.entries.value("word/document.xml");
+    if (documentXml.isEmpty()) {
+        if (error) *error = QStringLiteral("This DOCX has no word/document.xml.");
+        return false;
+    }
+
+    QDomDocument relationshipsDocument;
+    QHash<QString, QString> relationshipTargets;
+    if (archive.entries.contains("word/_rels/document.xml.rels")
+        && relationshipsDocument.setContent(archive.entries.value("word/_rels/document.xml.rels"))) {
+        for (QDomElement rel = relationshipsDocument.documentElement().firstChildElement(); !rel.isNull(); rel = rel.nextSiblingElement()) {
+            if (rel.tagName() == "Relationship")
+                relationshipTargets.insert(rel.attribute("Id"), rel.attribute("Target"));
+        }
+    }
+
+    QHash<QString, QString> imageResources;
+    QHash<QString, QSize> imageSizes;
+    int imageIndex = 1;
+    for (auto it = relationshipTargets.constBegin(); it != relationshipTargets.constEnd(); ++it) {
+        QString target = it.value();
+        if (!target.startsWith("media/"))
+            continue;
+        const QByteArray bytes = archive.entries.value("word/" + target);
+        const QImage image = QImage::fromData(bytes);
+        if (image.isNull())
+            continue;
+        const QString resource = "docx-image-" + QString::number(imageIndex++);
+        loaded->images.insert(resource, image);
+        imageResources.insert(it.key(), resource);
+        imageSizes.insert(it.key(), image.size());
+    }
+
+    QHash<QString, bool> orderedByNumLevel;
+    if (archive.entries.contains("word/numbering.xml")) {
+        QDomDocument numbering;
+        if (numbering.setContent(archive.entries.value("word/numbering.xml"), QDomDocument::ParseOption::UseNamespaceProcessing)) {
+            const QString wordNamespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+            QHash<QString, bool> abstractOrdered;
+            const QDomNodeList abstractNums = numbering.elementsByTagNameNS(wordNamespace, "abstractNum");
+            for (int i = 0; i < abstractNums.size(); ++i) {
+                const QDomElement abstractNum = abstractNums.item(i).toElement();
+                const QString id = abstractNum.attribute("w:abstractNumId", abstractNum.attribute("abstractNumId"));
+                const QDomNodeList levels = abstractNum.elementsByTagNameNS(wordNamespace, "lvl");
+                for (int levelIndex = 0; levelIndex < levels.size(); ++levelIndex) {
+                    const QDomElement level = levels.item(levelIndex).toElement();
+                    const QString levelId = level.attribute("w:ilvl", level.attribute("ilvl"));
+                    const QDomElement format = firstDescendant(level, "numFmt");
+                    abstractOrdered.insert(id + ":" + levelId, format.attribute("w:val", format.attribute("val")) == "decimal");
+                }
+            }
+            const QDomNodeList nums = numbering.elementsByTagNameNS(wordNamespace, "num");
+            for (int i = 0; i < nums.size(); ++i) {
+                const QDomElement num = nums.item(i).toElement();
+                const QString id = num.attribute("w:numId", num.attribute("numId"));
+                const QDomElement abstract = firstDescendant(num, "abstractNumId");
+                const QString abstractId = abstract.attribute("w:val", abstract.attribute("val"));
+                for (int level = 0; level < 9; ++level)
+                    orderedByNumLevel.insert(id + ":" + QString::number(level), abstractOrdered.value(abstractId + ":" + QString::number(level), false));
+            }
+        }
+    }
+
+    QDomDocument xml;
+    const QDomDocument::ParseResult parseResult = xml.setContent(documentXml, QDomDocument::ParseOption::UseNamespaceProcessing);
+    if (!parseResult) {
+        if (error) *error = QStringLiteral("The DOCX XML is invalid at line %1: %2").arg(parseResult.errorLine).arg(parseResult.errorMessage);
+        return false;
+    }
+
+    QVector<HtmlBodyItem> items;
+    const QDomElement documentElement = xml.documentElement();
+    const QDomElement body = firstDescendant(documentElement, "body");
+    if (body.isNull()) {
+        if (error) *error = QStringLiteral("This DOCX has no document body.");
+        return false;
+    }
+
+    for (QDomElement child = body.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
+        if (child.localName() == "p") {
+            HtmlBodyItem item;
+            item.html = readParagraph(child, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, &item.listItem, &item.ordered, &item.level);
+            items.append(item);
+        } else if (child.localName() == "tbl") {
+            QString tableHtml = "<table border=\"0\" cellspacing=\"0\" cellpadding=\"8\">";
+            for (QDomElement row = child.firstChildElement(); !row.isNull(); row = row.nextSiblingElement()) {
+                if (row.localName() != "tr")
+                    continue;
+                tableHtml += "<tr>";
+                for (QDomElement cell = row.firstChildElement(); !cell.isNull(); cell = cell.nextSiblingElement()) {
+                    if (cell.localName() != "tc")
+                        continue;
+                    tableHtml += "<td>";
+                    for (QDomElement paragraph = cell.firstChildElement(); !paragraph.isNull(); paragraph = paragraph.nextSiblingElement()) {
+                        if (paragraph.localName() == "p") {
+                            bool listItem = false, ordered = false;
+                            int listLevel = 0;
+                            tableHtml += readParagraph(paragraph, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, &listItem, &ordered, &listLevel);
+                        }
+                    }
+                    tableHtml += "</td>";
+                }
+                tableHtml += "</tr>";
+            }
+            tableHtml += "</table>";
+            HtmlBodyItem item;
+            item.html = tableHtml;
+            items.append(item);
+        }
+    }
+
+    QString html;
+    for (int index = 0; index < items.size();) {
+        if (items.at(index).listItem)
+            html += renderListItems(items, &index, items.at(index).level);
+        else
+            html += items.at(index++).html;
+    }
+
+    loaded->html = html;
+    loaded->plain = false;
+    return true;
+}
+
+bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString *error) {
+    DocxWriteContext context;
+    QString body;
+    QTextFrame *root = document->rootFrame();
+    for (auto it = root->begin(); !it.atEnd(); ++it) {
+        if (QTextFrame *frame = it.currentFrame()) {
+            if (QTextTable *table = qobject_cast<QTextTable *>(frame))
+                body += tableXml(&context, document, table);
+        } else if (it.currentBlock().isValid()) {
+            body += paragraphXml(&context, document, it.currentBlock());
+        }
+    }
+
+    const QString documentXml = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<w:document xmlns:wpc=\"http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas\" "
+        "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" "
+        "xmlns:o=\"urn:schemas-microsoft-com:office:office\" "
+        "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" "
+        "xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" "
+        "xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\" "
+        "xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" "
+        "xmlns:w10=\"urn:schemas-microsoft-com:office:word\" "
+        "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" "
+        "xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" "
+        "xmlns:wpg=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\" "
+        "xmlns:wpi=\"http://schemas.microsoft.com/office/word/2010/wordprocessingInk\" "
+        "xmlns:wne=\"http://schemas.microsoft.com/office/word/2006/wordml\" "
+        "xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" "
+        "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" "
+        "xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" mc:Ignorable=\"w14 wp14\">"
+        "<w:body>") + body + QStringLiteral(
+        "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1134\" w:right=\"1134\" w:bottom=\"1134\" w:left=\"1134\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/></w:sectPr>"
+        "</w:body></w:document>");
+
+    context.files.insert("word/document.xml", documentXml.toUtf8());
+    context.files.insert("word/styles.xml", stylesXml().toUtf8());
+    if (context.usesNumbering)
+        context.files.insert("word/numbering.xml", numberingXml().toUtf8());
+
+    QString overrides =
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+        "<Default Extension=\"png\" ContentType=\"image/png\"/>"
+        "<Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/>"
+        "<Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>"
+        "<Default Extension=\"gif\" ContentType=\"image/gif\"/>"
+        "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>"
+        "<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>"
+        "<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>"
+        "<Override PartName=\"/docProps/app.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\"/>";
+    if (context.usesNumbering)
+        overrides += "<Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>";
+    context.files.insert("[Content_Types].xml", ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" + overrides + "</Types>").toUtf8());
+
+    context.files.insert("_rels/.rels", R"XML(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>)XML");
+
+    QString documentRelationships = "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>";
+    if (context.usesNumbering)
+        documentRelationships += "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>";
+    documentRelationships += context.relationships;
+    context.files.insert("word/_rels/document.xml.rels", ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" + documentRelationships + "</Relationships>").toUtf8());
+
+    const QString now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    QString title = document->metaInformation(QTextDocument::DocumentTitle);
+    if (title.isEmpty())
+        title = QFileInfo(path).completeBaseName();
+    context.files.insert("docProps/core.xml", ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:dcmitype=\"http://purl.org/dc/dcmitype/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><dc:title>" + xmlEscape(title) + "</dc:title><dcterms:created xsi:type=\"dcterms:W3CDTF\">" + now + "</dcterms:created><dcterms:modified xsi:type=\"dcterms:W3CDTF\">" + now + "</dcterms:modified></cp:coreProperties>").toUtf8());
+    context.files.insert("docProps/app.xml", R"XML(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Ink &amp; Pixels</Application></Properties>)XML");
+
+    return writeBytesAtomically(path, ZipUtils::writeArchive(context.files), error);
+}
+
+bool DocumentIO::readDocument(const QString &path, LoadedDocument *loaded, QString *error) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix == "docx")
+        return readDocx(path, loaded, error);
+
+    if (suffix == "doc" || suffix == "rtf" || suffix == "odt") {
+        QTemporaryDir temporary;
+        if (!temporary.isValid()) {
+            if (error) *error = QStringLiteral("Could not create a temporary conversion directory.");
+            return false;
+        }
+        if (!convertWithLibreOffice(path, temporary.path(), "docx", error))
+            return false;
+        const QString converted = temporary.filePath(QFileInfo(path).completeBaseName() + ".docx");
+        if (!QFileInfo::exists(converted)) {
+            if (error) *error = QStringLiteral("The converter did not produce a DOCX file.");
+            return false;
+        }
+        return readDocx(converted, loaded, error);
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) *error = file.errorString();
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+    if (suffix == "html" || suffix == "htm") {
+        loaded->html = QString::fromUtf8(bytes);
+        loaded->plain = false;
+        return true;
+    }
+    loaded->plainText = QString::fromUtf8(bytes);
+    loaded->plain = suffix != "md";
+    loaded->markdown = suffix == "md";
+    return true;
+}
+
+bool DocumentIO::writeDocument(QTextDocument *document, const QString &path, QString *error) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix == "docx")
+        return writeDocx(document, path, error);
+    if (suffix == "txt")
+        return writeBytesAtomically(path, document->toRawText().replace(QChar(0x2029), '\n').toUtf8(), error);
+    if (suffix == "md")
+        return writeBytesAtomically(path, document->toMarkdown().toUtf8(), error);
+    if (suffix == "html" || suffix == "htm") {
+        QString html = document->toHtml();
+        // Standalone HTML embeds raster resources instead of referring to Qt's in-memory names.
+        for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const QTextFragment fragment = it.fragment();
+                if (!fragment.isValid() || !fragment.charFormat().isImageFormat())
+                    continue;
+                const QString name = fragment.charFormat().toImageFormat().name();
+                const QImage image = resourceImage(document, name);
+                if (image.isNull())
+                    continue;
+                const QString data = "data:image/png;base64," + QString::fromLatin1(pngBytes(image).toBase64());
+                html.replace("src=\"" + name + "\"", "src=\"" + data + "\"");
+            }
+        }
+        return writeBytesAtomically(path, html.toUtf8(), error);
+    }
+    if (suffix == "doc" || suffix == "rtf" || suffix == "odt") {
+        QTemporaryDir temporary;
+        if (!temporary.isValid()) {
+            if (error) *error = QStringLiteral("Could not create a temporary conversion directory.");
+            return false;
+        }
+        const QString docx = temporary.filePath("document.docx");
+        if (!writeDocx(document, docx, error))
+            return false;
+        if (!convertWithLibreOffice(docx, temporary.path(), suffix, error))
+            return false;
+        const QString converted = temporary.filePath("document." + suffix);
+        QFile input(converted);
+        if (!input.open(QIODevice::ReadOnly)) {
+            if (error) *error = QStringLiteral("The converter did not produce the requested file.");
+            return false;
+        }
+        return writeBytesAtomically(path, input.readAll(), error);
+    }
+    if (error) *error = QStringLiteral("Unsupported file type. Save as DOCX, HTML, TXT, DOC, RTF, or ODT.");
+    return false;
+}
+
+bool DocumentIO::exportPdf(QTextDocument *document, const QString &path, int videoObjectType, QObject *videoHandler, QString *error) {
+    QPdfWriter writer(path);
+    writer.setPdfVersion(QPagedPaintDevice::PdfVersion_1_6);
+    writer.setPageSize(QPageSize(QPageSize::A4));
+    writer.setPageMargins(QMarginsF(18, 18, 18, 18), QPageLayout::Millimeter);
+    writer.setResolution(144);
+
+    std::unique_ptr<QTextDocument> copy(document->clone());
+    if (videoHandler)
+        copy->documentLayout()->registerHandler(videoObjectType, videoHandler);
+    const QRectF paint = writer.pageLayout().paintRectPixels(writer.resolution());
+    copy->setPageSize(paint.size());
+    copy->print(&writer);
+
+    QFile output(path);
+    if (!output.exists() || output.size() == 0) {
+        if (error) *error = QStringLiteral("The PDF could not be written.");
+        return false;
+    }
+    return true;
+}
