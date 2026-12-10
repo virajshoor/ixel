@@ -330,28 +330,28 @@ ApplicationWindow {
 
                     FormatButton {
                         objectName: "alignLeftButton"
-                        symbol: "☰"
+                        iconKind: "align-left"
                         hint: qsTr("Align left — Ctrl+L")
                         active: backend.alignment === 0
                         onClicked: backend.setAlignment(0)
                     }
                     FormatButton {
                         objectName: "alignCenterButton"
-                        symbol: "≡"
+                        iconKind: "align-center"
                         hint: qsTr("Center — Ctrl+E")
                         active: backend.alignment === 1
                         onClicked: backend.setAlignment(1)
                     }
                     FormatButton {
                         objectName: "alignRightButton"
-                        symbol: "☷"
+                        iconKind: "align-right"
                         hint: qsTr("Align right — Ctrl+R")
                         active: backend.alignment === 2
                         onClicked: backend.setAlignment(2)
                     }
                     FormatButton {
                         objectName: "justifyButton"
-                        symbol: "▤"
+                        iconKind: "align-justify"
                         hint: qsTr("Justify — Ctrl+J")
                         active: backend.alignment === 3
                         onClicked: backend.setAlignment(3)
@@ -361,7 +361,7 @@ ApplicationWindow {
 
                     FormatButton {
                         objectName: "bulletsButton"
-                        symbol: "•"
+                        iconKind: "bullets"
                         hint: qsTr("Bulleted list")
                         emphasize: true
                         active: backend.bulletList
@@ -369,7 +369,7 @@ ApplicationWindow {
                     }
                     FormatButton {
                         objectName: "numberingButton"
-                        symbol: "1."
+                        iconKind: "numbering"
                         hint: qsTr("Numbered list")
                         active: backend.orderedList
                         onClicked: backend.toggleList(true)
@@ -391,7 +391,7 @@ ApplicationWindow {
 
                     FormatButton {
                         objectName: "imageButton"
-                        symbol: "▧"
+                        iconKind: "image"
                         hint: qsTr("Insert image — Ctrl+Shift+I")
                         onClicked: imageDialog.open()
                     }
@@ -557,7 +557,7 @@ ApplicationWindow {
                                 color: win.paperInk
                                 selectionColor: theme.accent
                                 selectedTextColor: theme.accentForeground
-                                placeholderText: qsTr("Start writing. Paste images or video directly onto the page.")
+                                placeholderText: backend.characterCount === 0 ? qsTr("Start writing. Paste images or video directly onto the page.") : ""
                                 placeholderTextColor: "#9aa3af"
                                 background: Item {}
                                 Component.onCompleted: {
@@ -1017,10 +1017,15 @@ ApplicationWindow {
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        Label {
-            text: backend.dirty ? qsTr("The current document has unsaved changes.") : qsTr("Replace the current document with a clean sheet?")
-            wrapMode: Text.Wrap
-            width: 320
+        contentItem: Item {
+            implicitWidth: 340
+            implicitHeight: newDialogLabel.implicitHeight
+            Label {
+                id: newDialogLabel
+                width: parent.width
+                text: backend.dirty ? qsTr("The current document has unsaved changes.") : qsTr("Replace the current document with a clean sheet?")
+                wrapMode: Text.Wrap
+            }
         }
         onAccepted: backend.newDocument()
     }

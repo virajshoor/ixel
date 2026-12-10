@@ -578,6 +578,9 @@ private slots:
         auto *title = item(window->contentItem(), "documentTitle");
         QVERIFY(title);
         QCOMPARE(title->property("text").toString(), QString("Untitled"));
+        QVERIFY(!editor->property("placeholderText").toString().isEmpty());
+        backend.document()->setPlainText("Visible text");
+        QTRY_VERIFY(editor->property("placeholderText").toString().isEmpty());
 
         QTest::keyClick(window, Qt::Key_F1);
         auto *help = window->findChild<QObject *>("help");
