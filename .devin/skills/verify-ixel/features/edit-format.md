@@ -7,7 +7,7 @@ The editor behaves like a modern word processor for text entry, character and pa
 - `typing`: enter, select, cut, copy, paste, undo, and redo rich text.
 - `character-format`: bold, italic, underline, strikethrough, superscript, subscript, font family, font size, color, and highlight.
 - `paragraph-format`: headings, alignment, line spacing, paragraph spacing, indentation, bullets, numbered lists, nested lists, and page breaks.
-- `structures`: insert and edit tables, hyperlinks, dates, symbols, images, and videos.
+- `structures`: insert and edit tables, hyperlinks, dates, symbols, comments, footnotes, endnotes, citations, equations, images, and videos.
 - `find-replace`: find next or previous, match case, replace one, and replace all.
 - `statistics`: live word and character counts plus a statistics dialog.
 
@@ -15,7 +15,7 @@ The editor behaves like a modern word processor for text entry, character and pa
 
 - Start the app and type on the page.
 - Use the formatting toolbar.
-- Open the `Insert` and `Format` menus in the header.
+- Open the `Insert` and `Format` menus in the header; comments, notes, citations, and equations use dedicated `Insert` dialogs.
 - Use shortcuts shown in the F1 help sheet.
 - Click the word count in the status bar.
 
@@ -23,7 +23,7 @@ The editor behaves like a modern word processor for text entry, character and pa
 
 Preconditions: the repository builds with `bin/build`, and `bin/test` passes.
 
-- **Action:** run `bin/test`. **Observe:** `windowLoadsAndAnswersTheKeyboard`, `backendFormatsSelections`, and `backendWordCoreToolsWork` pass; these cover real QML loading, shortcuts, formatting operations, tables, links, nested-list indentation, symbols, and find/replace state.
+- **Action:** run `bin/test`. **Observe:** `windowLoadsAndAnswersTheKeyboard`, `backendInsertsCitationsAndEquations`, `backendInsertsSemanticCommentsAndFootnotes`, `backendFormatsSelections`, and `backendWordCoreToolsWork` pass; these cover real QML loading, shortcuts, annotation/citation/equation dialogs and object properties, formatting operations, tables, links, nested-list indentation, symbols, and find/replace state.
 - **Action:** run `omarchy agent look app --after 1 --size 1100x760 --out <evidence>/editing.png -- ./build/ixel`. **Observe:** the screenshot shows the toolbar, page, placeholder text, and status bar without QML errors in the look log.
 - **Action:** run `omarchy agent look app --keys "F1" --after 1 --size 1100x760 --out <evidence>/help.png -- ./build/ixel`. **Observe:** the help sheet is visible and lists the editing shortcuts.
 

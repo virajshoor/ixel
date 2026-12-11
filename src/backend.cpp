@@ -89,7 +89,7 @@ QString cleanCitationKey(const QString &key) {
     bool dashed = false;
     for (const QChar c : key.trimmed()) {
         if (c.isLetterOrNumber() || c == '_' || c == '-' || c == ':') {
-            clean += c.isLetter() ? c.toLower() : c;
+            clean += c;
             dashed = false;
         } else if (c.isSpace() && !clean.isEmpty() && !dashed) {
             clean += '-';
@@ -107,6 +107,36 @@ QString generatedCitationKey(const QString &author, const QString &title, const 
     if (key.isEmpty())
         key = keyFragment(title.section(QRegularExpression(QStringLiteral("\\s+")), 0, 0));
     return key.isEmpty() ? QStringLiteral("source") : key;
+}
+
+bool citationKeyCollision(QTextDocument *document, const QString &key, const QString &author, const QString &title, const QString &year) {
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid())
+                continue;
+            const QTextCharFormat format = fragment.charFormat();
+            if (format.objectType() == MediaFormat::AnnotationObjectType
+                && format.property(MediaFormat::AnnotationKindProperty).toInt() == MediaFormat::CitationAnnotation
+                && format.property(MediaFormat::AnnotationKeyProperty).toString() == key
+                && (format.property(MediaFormat::AnnotationAuthorProperty).toString() != author
+                    || format.property(MediaFormat::AnnotationTitleProperty).toString() != title
+                    || format.property(MediaFormat::AnnotationDateProperty).toString() != year))
+                return true;
+        }
+    }
+    return false;
+}
+
+QString uniqueCitationKey(QTextDocument *document, QString key, const QString &author, const QString &title, const QString &year) {
+    if (!citationKeyCollision(document, key, author, title, year))
+        return key;
+    const QString titlePart = keyFragment(title.section(QRegularExpression(QStringLiteral("\\s+")), 0, 0));
+    const QString base = key + (titlePart.isEmpty() ? QString() : "-" + titlePart);
+    QString candidate = base;
+    for (int suffix = 2; citationKeyCollision(document, candidate, author, title, year); ++suffix)
+        candidate = base + "-" + QString::number(suffix);
+    return candidate;
 }
 
 } // namespace
@@ -1256,6 +1286,7 @@ bool Backend::insertCitation(const QString &author, const QString &title, const 
     citation.key = cleanCitationKey(key);
     if (citation.key.isEmpty())
         citation.key = generatedCitationKey(cleanAuthor, cleanTitle, cleanYear);
+    citation.key = uniqueCitationKey(m_document, citation.key, cleanAuthor, cleanTitle, cleanYear);
     citation.text = QStringLiteral("(%1, %2)").arg(cleanAuthor, cleanYear);
     insertAnnotationObject(citation);
     setStatus(tr("Citation inserted"));

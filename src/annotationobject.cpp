@@ -18,6 +18,17 @@ QString annotationText(const QTextFormat &format) {
     return format.property(MediaFormat::AnnotationTextProperty).toString();
 }
 
+void useFittingFont(QPainter *painter, QFont font, const QString &text, qreal width) {
+    painter->setFont(font);
+    for (int step = 0; step < 8 && painter->fontMetrics().horizontalAdvance(text) > width; ++step) {
+        const qreal size = font.pointSizeF();
+        if (size <= 6.0)
+            break;
+        font.setPointSizeF(qMax(6.0, size * 0.88));
+        painter->setFont(font);
+    }
+}
+
 bool isNoteKind(int kind) {
     return kind == MediaFormat::FootnoteAnnotation || kind == MediaFormat::EndnoteAnnotation;
 }
@@ -97,9 +108,16 @@ QSizeF AnnotationObject::intrinsicSize(QTextDocument *document, int position, co
         return {24.0, 18.0};
     if (isNoteKind(kind))
         return {qMax(10.0, 8.0 + displayText(format, document, position).size() * 5.5), 13.0};
-    if (kind == MediaFormat::EquationAnnotation)
-        return {qMax(34.0, displayText(format).size() * 7.0 + 14.0), 20.0};
-    return {qMax(36.0, displayText(format).size() * 6.2 + 14.0), 19.0};
+    if (kind == MediaFormat::EquationAnnotation) {
+        QFont font(QStringLiteral("Serif"));
+        font.setItalic(true);
+        font.setPointSizeF(10.5);
+        return {qMax(34.0, QFontMetricsF(font).horizontalAdvance(displayText(format)) + 16.0), 20.0};
+    }
+    QFont font;
+    font.setPointSizeF(8.5);
+    font.setWeight(QFont::DemiBold);
+    return {qMax(36.0, QFontMetricsF(font).horizontalAdvance(displayText(format)) + 16.0), 19.0};
 }
 
 void AnnotationObject::drawObject(QPainter *painter, const QRectF &rect, QTextDocument *document, int position, const QTextFormat &format) {
@@ -125,9 +143,8 @@ void AnnotationObject::drawObject(QPainter *painter, const QRectF &rect, QTextDo
         QFont font(QStringLiteral("Serif"));
         font.setItalic(true);
         font.setPointSizeF(10.5);
-        painter->setFont(font);
-        painter->drawText(rect.adjusted(5, 0, -5, 0), Qt::AlignVCenter | Qt::AlignLeft,
-                          painter->fontMetrics().elidedText(text, Qt::ElideRight, qMax<qreal>(20, rect.width() - 10)));
+        useFittingFont(painter, font, text, qMax<qreal>(20, rect.width() - 10));
+        painter->drawText(rect.adjusted(5, 0, -5, 0), Qt::AlignVCenter | Qt::AlignLeft, text);
         painter->restore();
         return;
     }
@@ -146,9 +163,8 @@ void AnnotationObject::drawObject(QPainter *painter, const QRectF &rect, QTextDo
     QFont font = painter->font();
     font.setPointSizeF(8.5);
     font.setWeight(QFont::DemiBold);
-    painter->setFont(font);
     const QString label = kind == MediaFormat::CommentAnnotation ? QStringLiteral("💬") : text;
-    painter->drawText(rect.adjusted(4, 0, -4, -1), Qt::AlignCenter,
-                      painter->fontMetrics().elidedText(label, Qt::ElideRight, qMax<qreal>(14, rect.width() - 8)));
+    useFittingFont(painter, font, label, qMax<qreal>(14, rect.width() - 8));
+    painter->drawText(rect.adjusted(4, 0, -4, -1), Qt::AlignCenter, label);
     painter->restore();
 }

@@ -48,11 +48,49 @@ QVector<QTextCharFormat> annotationFormats(QTextDocument *document) {
     for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const QTextFragment fragment = it.fragment();
-            if (fragment.isValid() && fragment.charFormat().objectType() == MediaFormat::AnnotationObjectType)
-                formats.append(fragment.charFormat());
+            if (fragment.isValid() && fragment.charFormat().objectType() == MediaFormat::AnnotationObjectType) {
+                const int objectCount = qMax(1, fragment.text().count(QChar(MediaFormat::ObjectReplacement)));
+                for (int copy = 0; copy < objectCount; ++copy)
+                    formats.append(fragment.charFormat());
+            }
         }
     }
     return formats;
+}
+
+QVector<int> semanticObjectOrder(QTextDocument *document) {
+    QVector<int> order;
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid())
+                continue;
+            const QTextCharFormat format = fragment.charFormat();
+            int objectKind = 0;
+            if (format.isImageFormat())
+                objectKind = 1;
+            else if (format.objectType() == MediaFormat::AnnotationObjectType)
+                objectKind = format.property(MediaFormat::AnnotationKindProperty).toInt() + 1;
+            if (objectKind == 0)
+                continue;
+            const int objectCount = qMax(1, fragment.text().count(QChar(MediaFormat::ObjectReplacement)));
+            for (int copy = 0; copy < objectCount; ++copy)
+                order.append(objectKind);
+        }
+    }
+    return order;
+}
+
+int imageObjectCount(QTextDocument *document) {
+    int count = 0;
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (fragment.isValid() && fragment.charFormat().isImageFormat())
+                ++count;
+        }
+    }
+    return count;
 }
 
 // The window's item with this objectName. What a Repeater, ListView or Loader
@@ -273,13 +311,15 @@ private slots:
         backend.updateCursor(end, end, end);
 
         QVERIFY2(backend.insertCitation("Ada Lovelace", "Notes on the Analytical Engine", "1843", ""), qPrintable(backend.statusMessage()));
+        QVERIFY2(backend.insertCitation("Ada Lovelace", "More notes", "1843", ""), qPrintable(backend.statusMessage()));
+        QVERIFY2(backend.insertCitation("Ada Lovelace", "Duplicate key source", "1843", "lovelace1843"), qPrintable(backend.statusMessage()));
         QVERIFY2(backend.insertEquation("E = mc² & α < β"), qPrintable(backend.statusMessage()));
         QVERIFY(!backend.insertCitation("Ada Lovelace", "", "1843", ""));
         QVERIFY(!backend.insertEquation("  "));
-        QCOMPARE(backend.document()->toRawText().count(QChar(MediaFormat::ObjectReplacement)), 2);
+        QCOMPARE(backend.document()->toRawText().count(QChar(MediaFormat::ObjectReplacement)), 4);
 
         const QVector<QTextCharFormat> formats = annotationFormats(backend.document());
-        QCOMPARE(formats.size(), 2);
+        QCOMPARE(formats.size(), 4);
         const QTextCharFormat citation = formats.at(0);
         QCOMPARE(citation.property(MediaFormat::AnnotationKindProperty).toInt(), MediaFormat::CitationAnnotation);
         QCOMPARE(citation.property(MediaFormat::AnnotationAuthorProperty).toString(), QString("Ada Lovelace"));
@@ -289,7 +329,15 @@ private slots:
         QCOMPARE(citation.property(MediaFormat::AnnotationTextProperty).toString(), QString("(Ada Lovelace, 1843)"));
         QCOMPARE(AnnotationObject::displayText(citation), QString("(Ada Lovelace, 1843)"));
 
-        const QTextCharFormat equation = formats.at(1);
+        const QTextCharFormat secondCitation = formats.at(1);
+        QCOMPARE(secondCitation.property(MediaFormat::AnnotationTitleProperty).toString(), QString("More notes"));
+        QCOMPARE(secondCitation.property(MediaFormat::AnnotationKeyProperty).toString(), QString("lovelace1843-more"));
+
+        const QTextCharFormat explicitCollision = formats.at(2);
+        QCOMPARE(explicitCollision.property(MediaFormat::AnnotationTitleProperty).toString(), QString("Duplicate key source"));
+        QCOMPARE(explicitCollision.property(MediaFormat::AnnotationKeyProperty).toString(), QString("lovelace1843-duplicate"));
+
+        const QTextCharFormat equation = formats.at(3);
         QCOMPARE(equation.property(MediaFormat::AnnotationKindProperty).toInt(), MediaFormat::EquationAnnotation);
         QCOMPARE(equation.property(MediaFormat::AnnotationTextProperty).toString(), QString("E = mc² & α < β"));
         QCOMPARE(AnnotationObject::displayText(equation), QString("E = mc² & α < β"));
@@ -304,8 +352,19 @@ private slots:
         const QString author = QString::fromUtf8("Åsa & \"Borg\"");
         const QString title = QString::fromUtf8("Unicode <Science> & \"π\"");
         const QString equationText = QString::fromUtf8("α² + β² = γ² & x < 3");
+        const QString imagePath = dir.filePath("pixel.png");
+        QImage image(12, 8, QImage::Format_ARGB32);
+        image.fill(QColor("#2277cc"));
+        QVERIFY(image.save(imagePath));
+        QVERIFY2(backend.insertImage(imagePath), qPrintable(backend.statusMessage()));
+        const int afterImage = backend.document()->characterCount() - 1;
+        backend.updateCursor(afterImage, afterImage, afterImage);
+        QVERIFY(backend.insertCitation(author, title, "2024", "Key 42"));
         QVERIFY(backend.insertCitation(author, title, "2024", "Key 42"));
         QVERIFY(backend.insertEquation(equationText));
+        QVERIFY(backend.insertEquation(equationText));
+        const QVector<int> expectedOrder{1, MediaFormat::CitationAnnotation + 1, MediaFormat::CitationAnnotation + 1, MediaFormat::EquationAnnotation + 1, MediaFormat::EquationAnnotation + 1};
+        QCOMPARE(semanticObjectOrder(backend.document()), expectedOrder);
 
         const QString path = dir.filePath("semantic.docx");
         QString error;
@@ -313,15 +372,16 @@ private slots:
         ZipUtils::Archive archive;
         QVERIFY2(ZipUtils::readArchive(path, &archive, &error), qPrintable(error));
         const QString documentXml = QString::fromUtf8(archive.entries.value("word/document.xml"));
-        QVERIFY(documentXml.contains("<m:oMath>"));
+        QCOMPARE(documentXml.count("<m:oMath>"), 2);
         QVERIFY(documentXml.contains("<m:t xml:space=\"preserve\">α² + β² = γ² &amp; x &lt; 3</m:t>"));
-        QVERIFY(documentXml.contains("<w:citation/>"));
-        QVERIFY(documentXml.contains(" CITATION key-42 \\l 1033 "));
+        QCOMPARE(documentXml.count("<w:citation/>"), 2);
+        QCOMPARE(documentXml.count(" CITATION Key-42 \\l 1033 "), 2);
         QVERIFY(documentXml.contains("<w:fldChar w:fldCharType=\"begin\"/>"));
+        QVERIFY(documentXml.contains("<w:drawing>"));
         QVERIFY(!documentXml.contains("[Video:"));
 
         const QString sourcesXml = QString::fromUtf8(archive.entries.value("customXml/item1.xml"));
-        QVERIFY(sourcesXml.contains("<b:Tag>key-42</b:Tag>"));
+        QCOMPARE(sourcesXml.count("<b:Tag>Key-42</b:Tag>"), 1);
         QVERIFY(sourcesXml.contains("<b:Title>Unicode &lt;Science&gt; &amp; &quot;π&quot;</b:Title>"));
         QVERIFY(sourcesXml.contains("<b:Year>2024</b:Year>"));
         QVERIFY(archive.entries.contains("customXml/itemProps1.xml"));
@@ -333,25 +393,35 @@ private slots:
         QVERIFY2(DocumentIO::readDocx(path, &loaded, &error), qPrintable(error));
         QTextDocument materialized;
         materialized.setHtml(loaded.html);
-        QCOMPARE(MediaFormat::restoreAnnotationObjects(&materialized), 2);
+        QCOMPARE(MediaFormat::restoreAnnotationObjects(&materialized), 4);
+        QCOMPARE(imageObjectCount(&materialized), 1);
+        QCOMPARE(semanticObjectOrder(&materialized), expectedOrder);
         const QVector<QTextCharFormat> materializedFormats = annotationFormats(&materialized);
-        QCOMPARE(materializedFormats.size(), 2);
+        QCOMPARE(materializedFormats.size(), 4);
         QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationKindProperty).toInt(), MediaFormat::CitationAnnotation);
-        QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationKeyProperty).toString(), QString("key-42"));
+        QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationKeyProperty).toString(), QString("Key-42"));
         QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationAuthorProperty).toString(), author);
         QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationTitleProperty).toString(), title);
         QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationDateProperty).toString(), QString("2024"));
         QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationTextProperty).toString(), "(" + author + ", 2024)");
-        QCOMPARE(materializedFormats.at(1).property(MediaFormat::AnnotationKindProperty).toInt(), MediaFormat::EquationAnnotation);
-        QCOMPARE(materializedFormats.at(1).property(MediaFormat::AnnotationTextProperty).toString(), equationText);
+        QCOMPARE(materializedFormats.at(1).property(MediaFormat::AnnotationKindProperty).toInt(), MediaFormat::CitationAnnotation);
+        QCOMPARE(materializedFormats.at(1).property(MediaFormat::AnnotationKeyProperty).toString(), QString("Key-42"));
+        QCOMPARE(materializedFormats.at(2).property(MediaFormat::AnnotationKindProperty).toInt(), MediaFormat::EquationAnnotation);
+        QCOMPARE(materializedFormats.at(2).property(MediaFormat::AnnotationTextProperty).toString(), equationText);
+        QCOMPARE(materializedFormats.at(3).property(MediaFormat::AnnotationKindProperty).toInt(), MediaFormat::EquationAnnotation);
+        QCOMPARE(materializedFormats.at(3).property(MediaFormat::AnnotationTextProperty).toString(), equationText);
 
         Backend opened;
         QVERIFY2(opened.openDocument(path), qPrintable(opened.statusMessage()));
-        QTRY_VERIFY_WITH_TIMEOUT(annotationFormats(opened.document()).size() == 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(annotationFormats(opened.document()).size() == 4, 5000);
+        QCOMPARE(imageObjectCount(opened.document()), 1);
+        QCOMPARE(semanticObjectOrder(opened.document()), expectedOrder);
         const QVector<QTextCharFormat> formats = annotationFormats(opened.document());
-        QCOMPARE(formats.at(0).property(MediaFormat::AnnotationKeyProperty).toString(), QString("key-42"));
+        QCOMPARE(formats.at(0).property(MediaFormat::AnnotationKeyProperty).toString(), QString("Key-42"));
         QCOMPARE(formats.at(0).property(MediaFormat::AnnotationTitleProperty).toString(), title);
-        QCOMPARE(formats.at(1).property(MediaFormat::AnnotationTextProperty).toString(), equationText);
+        QCOMPARE(formats.at(1).property(MediaFormat::AnnotationKeyProperty).toString(), QString("Key-42"));
+        QCOMPARE(formats.at(2).property(MediaFormat::AnnotationTextProperty).toString(), equationText);
+        QCOMPARE(formats.at(3).property(MediaFormat::AnnotationTextProperty).toString(), equationText);
 
         const QString pdf = dir.filePath("semantic.pdf");
         VideoObject videoObject;

@@ -39,7 +39,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 ## Features
 
 - [Edit and format a document](./edit-format.md) covers typing, styles, lists, tables, links, find and replace, statistics, and keyboard shortcuts.
-- [Open and save office documents](./open-save.md) covers DOCX, legacy DOC, ODT, RTF, HTML, Markdown, text, images, and conversion behavior.
+- [Open and save office documents](./open-save.md) covers DOCX, legacy DOC, ODT, RTF, HTML, Markdown, text, images, review/reference objects, and conversion behavior.
 - [Insert and preview media](./media.md) covers pasted or inserted images and embedded video previews.
 - [Export print and validate output](./export-print.md) covers PDF export, printing entry points, DOCX package integrity, and LibreOffice interoperability.
 - [Focused mode and adaptive layout](./focused-mode.md) covers the proprietary focused mode, responsive toolbar behavior, and visual evidence.

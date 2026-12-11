@@ -510,18 +510,21 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
         emitEventsAt(fragmentStart);
         if (format.objectType() == MediaFormat::AnnotationObjectType) {
             const MediaFormat::Annotation annotation = MediaFormat::annotationFromFormat(format);
-            if (annotation.kind == MediaFormat::EquationAnnotation) {
-                runs += equationMath(annotation);
-                continue;
+            const int objectCount = qMax(1, fragment.text().count(QChar(MediaFormat::ObjectReplacement)));
+            for (int copy = 0; copy < objectCount; ++copy) {
+                if (annotation.kind == MediaFormat::EquationAnnotation) {
+                    runs += equationMath(annotation);
+                    continue;
+                }
+                if (annotation.kind == MediaFormat::CitationAnnotation) {
+                    runs += citationSdt(context, annotation);
+                    continue;
+                }
+                const bool serializedReference = (annotation.kind == MediaFormat::CommentAnnotation && annotation.id >= 0)
+                    || ((annotation.kind == MediaFormat::FootnoteAnnotation || annotation.kind == MediaFormat::EndnoteAnnotation) && annotation.id > 0);
+                if (!serializedReference)
+                    runs += textRun(format, annotation.text.isEmpty() ? QStringLiteral("note") : annotation.text);
             }
-            if (annotation.kind == MediaFormat::CitationAnnotation) {
-                runs += citationSdt(context, annotation);
-                continue;
-            }
-            const bool serializedReference = (annotation.kind == MediaFormat::CommentAnnotation && annotation.id >= 0)
-                || ((annotation.kind == MediaFormat::FootnoteAnnotation || annotation.kind == MediaFormat::EndnoteAnnotation) && annotation.id > 0);
-            if (!serializedReference)
-                runs += textRun(format, annotation.text.isEmpty() ? QStringLiteral("note") : annotation.text);
             continue;
         }
         if (format.isImageFormat()) {

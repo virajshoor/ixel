@@ -35,7 +35,7 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("ixel");
-    app.setApplicationVersion("0.2.1");
+    app.setApplicationVersion("0.2.2");
 
     bool cliHandled = false;
     const int cliResult = runIxelCli(app.arguments(), &cliHandled);

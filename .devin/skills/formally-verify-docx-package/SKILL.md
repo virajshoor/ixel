@@ -25,9 +25,9 @@ The generated corpus exhaustively covers these bounded domains.
 - Character layer: 2592 combinations from independent bold, italic, underline, strike, vertical-alignment, color, highlight, size, and font-family axes.
 - Structure layer: representative nested lists, hyperlinks with escaped query text, sized images, and a table with a spanned cell.
 - Text layer: ampersands, angle brackets, quotes, ASCII, digits, and non-ASCII letters are included in every generated payload.
-- Semantic layer: one independently constructed DOCX containing an endnote reference and endnotes part, a citation SDT with a `CITATION` field, bibliography custom XML, escaped Unicode author/title text, an `m:oMath` linear equation, and one `w:ins`/`w:del` revision pair with escaped text and metadata are read and written through the production CLI.
+- Semantic layer: one independently constructed DOCX containing an endnote reference and endnotes part, two adjacent citation SDTs with repeated `CITATION` fields for the same source, bibliography custom XML, escaped Unicode author/title text, two adjacent `m:oMath` linear equations, and one `w:ins`/`w:del` revision pair with escaped text and metadata are read and written through the production CLI.
 
-The current proof exercised 3232 generated paragraphs or list items, 768 list paragraphs, and one semantic endnote/citation/equation/tracked-change round trip. The checker requires coverage markers for page breaks, tables, hyperlinks, images, superscript, subscript, indentation, spacing, lists, escaped text, endnote references/parts/relationships, equations, citation fields, bibliography sources, custom XML relationships, semantic Unicode escaping, tracked insertions, tracked deletions, revision metadata, and revision-tracking settings. If the input generator stops reaching a writer path, the check fails instead of silently losing coverage.
+The current proof exercised 3232 generated paragraphs or list items, 768 list paragraphs, and one semantic endnote/citation/equation/tracked-change round trip. The checker requires coverage markers for page breaks, tables, hyperlinks, images, superscript, subscript, indentation, spacing, lists, escaped text, endnote references/parts/relationships, repeated adjacent equations, repeated adjacent citation fields, bibliography sources, custom XML relationships, semantic Unicode escaping, tracked insertions, tracked deletions, revision metadata, and revision-tracking settings. If the input generator stops reaching a writer path, the check fails instead of silently losing coverage.
 
 ## Exclusions
 
@@ -37,7 +37,8 @@ This check does not prove semantic layout equality with Microsoft Word. It does 
 
 Covered production code.
 
-- `src/documentio.cpp`: `DocumentIO::writeDocx`, `paragraphXml`, `tableXml`, `imageRun`, `textRun`, `runProperties`, `numberingXml`, `stylesXml`, `endnotesXml`, `endnoteReferenceXml`, `equationMath`, `citationSdt`, `sourcesXml`, `readAnnotations`, `bibliographySources`, `readCitation`, `materializeAnnotations`, `revisionWrapper`, the revision read path in `readParagraph`, `writeBytesAtomically`, and the HTML/DOCX input paths in `DocumentIO::readDocument`.
+- `src/documentio.cpp`: `DocumentIO::writeDocx`, `paragraphXml`, `tableXml`, `imageRun`, `textRun`, `runProperties`, `numberingXml`, `stylesXml`, `endnotesXml`, `endnoteReferenceXml`, `equationMath`, `citationSdt`, `sourcesXml`, `readAnnotations`, `bibliographySources`, `readCitation`, `revisionWrapper`, the revision read path in `readParagraph`, `writeBytesAtomically`, and the HTML/DOCX input paths in `DocumentIO::readDocument`.
+- `src/annotationdata.cpp`: annotation marker encode/decode and `MediaFormat::restoreAnnotationObjects`.
 - `src/revisiondata.cpp`: `RevisionFormat::restoreRevisionRanges` and revision marker encode/decode.
 - `src/ziputils.cpp`: `ZipUtils::writeArchive`.
 - `src/cli.cpp`: the production `convert` command path.
@@ -97,6 +98,14 @@ expected failure observed: relationship rId7 target missing: endnotes.xml
 
 That scratch mutation was reverted exactly, the binary was rebuilt, and the normal checker passed again with endnote reference, endnote part, and endnote relationship coverage.
 
+The repeated-object layer has also been proved able to fail. On 2026-12-11 the repeated-object count in `paragraphXml` was forced to one temporarily, the production binary was rebuilt, and the command above was run. The checker caught the break with this finding.
+
+```text
+expected failure observed: corpus did not exercise required writer paths: ['citation_fields', 'equations']
+```
+
+That scratch mutation was reverted exactly, the binary was rebuilt, and the normal checker passed again with two adjacent citation fields, one shared bibliography source, and two adjacent equations.
+
 ## Reading failures
 
 Read failures in this order.
@@ -106,7 +115,7 @@ Read failures in this order.
 3. A missing part or content type means `DocumentIO::writeDocx` no longer emits a complete OOXML package.
 4. A missing relationship target or unknown relationship ID means the writer created a dangling reference. Check `imageRun` and hyperlink relationship allocation first.
 5. A numbering failure means `paragraphXml` and `numberingXml` disagree about `numId`, `ilvl`, or abstract numbering definitions.
-6. `semantic-convert.stderr` or a semantic coverage failure means the endnote/citation/equation/tracked-change read-write round trip regressed. Check `readAnnotations`, `endnotesXml`, `endnoteReferenceXml`, `bibliographySources`, `readCitation`, `materializeAnnotations`, `equationMath`, `citationSdt`, `revisionWrapper`, `RevisionFormat::restoreRevisionRanges`, the custom XML relationship parts, and the revision branch in `readParagraph`.
+6. `semantic-convert.stderr` or a semantic coverage failure means the endnote/citation/equation/tracked-change read-write round trip regressed. Check `readAnnotations`, `endnotesXml`, `endnoteReferenceXml`, `bibliographySources`, `readCitation`, `MediaFormat::restoreAnnotationObjects`, `equationMath`, `citationSdt`, `revisionWrapper`, `RevisionFormat::restoreRevisionRanges`, the custom XML relationship parts, and the revision branch in `readParagraph`.
 7. A coverage failure means the generator no longer reaches a required writer path. Fix the generator or importer path before treating package success as meaningful.
 
 A failure is a product finding until proven otherwise. Do not weaken the invariant to make it pass. If the intended DOCX design changes, update the generator, invariant, coverage record, and negative-control expectation in the same change.
