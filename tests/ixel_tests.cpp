@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QDomDocument>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -22,6 +23,7 @@
 #include "mediaformat.h"
 #include "theme.h"
 #include "translator.h"
+#include "ziputils.h"
 
 namespace {
 
@@ -423,6 +425,70 @@ private slots:
         QTRY_VERIFY(QFileInfo::exists(dir.filePath("merged/merged-001.docx")));
         QTRY_VERIFY(QFileInfo::exists(dir.filePath("merged/merged-002.docx")));
         QTRY_COMPARE(backend.statusMessage(), QString("Mail merge completed"));
+    }
+
+    void docxEmbedsVideoAsMoviePackageData() {
+        QTemporaryDir dir;
+        const QString videoPath = dir.filePath("clip.mp4");
+        const QByteArray videoBytes("synthetic mp4 bytes for package structure");
+        QVERIFY(write(videoPath, videoBytes));
+
+        QTextDocument document;
+        QTextCursor cursor(&document);
+        cursor.insertText("Before ");
+        QTextCharFormat videoFormat;
+        videoFormat.setObjectType(MediaFormat::VideoObjectType);
+        videoFormat.setProperty(MediaFormat::VideoPathProperty, videoPath);
+        videoFormat.setProperty(MediaFormat::VideoTitleProperty, "clip.mp4");
+        videoFormat.setProperty(MediaFormat::MediaWidthProperty, 480.0);
+        videoFormat.setProperty(MediaFormat::MediaHeightProperty, 270.0);
+        cursor.insertText(QString(QChar(MediaFormat::ObjectReplacement)), videoFormat);
+        cursor.insertText(" after");
+
+        const QString docx = dir.filePath("video.docx");
+        QString error;
+        QVERIFY2(DocumentIO::writeDocx(&document, docx, &error), qPrintable(error));
+        ZipUtils::Archive archive;
+        QVERIFY2(ZipUtils::readArchive(docx, &archive, &error), qPrintable(error));
+        QCOMPARE(archive.entries.value("word/media/video1.mp4"), videoBytes);
+        QVERIFY(archive.entries.value("word/media/video-poster1.png").startsWith("\x89PNG"));
+
+        const QString documentXml = QString::fromUtf8(archive.entries.value("word/document.xml"));
+        QVERIFY(documentXml.contains("xmlns:v=\"urn:schemas-microsoft-com:vml\""));
+        QVERIFY(documentXml.contains("<w:movie r:id="));
+        QVERIFY(documentXml.contains("<v:imagedata"));
+        QDomDocument parsed;
+        QVERIFY2(parsed.setContent(archive.entries.value("word/document.xml")), "document.xml is not well-formed");
+
+        const QString relationships = QString::fromUtf8(archive.entries.value("word/_rels/document.xml.rels"));
+        QVERIFY(relationships.contains("relationships/movie"));
+        QVERIFY(relationships.contains("Target=\"media/video1.mp4\""));
+        QVERIFY(relationships.contains("Target=\"media/video-poster1.png\""));
+        const QString types = QString::fromUtf8(archive.entries.value("[Content_Types].xml"));
+        QVERIFY(types.contains("Extension=\"mp4\" ContentType=\"video/mp4\""));
+
+        qputenv("XDG_CACHE_HOME", dir.filePath("cache").toUtf8());
+        DocumentIO::LoadedDocument loaded;
+        QVERIFY2(DocumentIO::readDocx(docx, &loaded, &error), qPrintable(error));
+        QCOMPARE(loaded.videos.size(), 1);
+        QVERIFY(loaded.videos.at(0).path != videoPath);
+        QVERIFY(loaded.videos.at(0).path.contains("ixel/embedded-media"));
+        QFile extracted(loaded.videos.at(0).path);
+        QVERIFY(extracted.open(QIODevice::ReadOnly));
+        QCOMPARE(extracted.readAll(), videoBytes);
+
+        QTextDocument roundTrip;
+        roundTrip.setHtml(loaded.html);
+        DocumentIO::materializeEmbeddedVideos(&roundTrip, loaded);
+        QVERIFY(!roundTrip.toRawText().contains(loaded.videos.at(0).marker));
+        bool foundVideoObject = false;
+        for (QTextBlock block = roundTrip.begin(); block.isValid() && !foundVideoObject; block = block.next())
+            for (auto it = block.begin(); !it.atEnd() && !foundVideoObject; ++it) {
+                const QTextCharFormat format = it.fragment().charFormat();
+                foundVideoObject = format.objectType() == MediaFormat::VideoObjectType
+                    && format.property(MediaFormat::VideoPathProperty).toString() == loaded.videos.at(0).path;
+            }
+        QVERIFY(foundVideoObject);
     }
 
     void themeFallsBack() {

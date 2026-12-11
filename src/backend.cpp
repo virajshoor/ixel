@@ -130,8 +130,10 @@ void Backend::applyLoadedDocument(const QString &path, const DocumentIO::LoadedD
         m_document->setPlainText(loaded.plainText);
     else if (loaded.markdown)
         m_document->setMarkdown(loaded.plainText);
-    else
+    else {
         m_document->setHtml(loaded.html);
+        DocumentIO::materializeEmbeddedVideos(m_document, loaded);
+    }
     m_document->clearUndoRedoStacks();
     m_document->setModified(false);
     m_contentRevision = 0;

@@ -5,13 +5,18 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QDomDocument>
+#include <QFile>
 #include <QFileInfo>
+#include <QDir>
 #include <QHash>
 #include <QImage>
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPdfWriter>
+#include <QPainter>
+#include <QPainterPath>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -24,11 +29,14 @@
 #include <QTextImageFormat>
 #include <QTextList>
 #include <QTextTable>
+#include <QSet>
+#include <algorithm>
 #include <QUrl>
 #include <QtMath>
 
 namespace {
 
+using MediaFormat::VideoPathProperty;
 using MediaFormat::VideoTitleProperty;
 
 QString xmlEscape(const QString &text) {
@@ -139,8 +147,10 @@ struct DocxWriteContext {
     QHash<QString, QByteArray> files;
     QString relationships;
     int imageIndex = 1;
+    int videoIndex = 1;
     int relationshipIndex = 10;
     bool usesNumbering = false;
+    QSet<QString> videoExtensions;
 };
 
 QString imageRun(DocxWriteContext *context, QTextDocument *document, const QTextImageFormat &format) {
@@ -174,6 +184,97 @@ QString imageRun(DocxWriteContext *context, QTextDocument *document, const QText
            "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"" + QString::number(cx) + "\" cy=\"" + QString::number(cy) + "\"/></a:xfrm>"
            "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>"
            "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>";
+}
+
+QString textRun(const QTextCharFormat &format, const QString &text);
+
+QByteArray videoPosterBytes(int width, int height, const QString &title) {
+    width = qBound(160, width, 960);
+    height = qBound(90, height, 540);
+    QImage image(width, height, QImage::Format_ARGB32);
+    image.fill(QColor("#080b11"));
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QLinearGradient gradient(0, 0, width, height);
+    gradient.setColorAt(0, QColor("#182231"));
+    gradient.setColorAt(1, QColor("#080b11"));
+    painter.fillRect(image.rect(), gradient);
+
+    const qreal diameter = qMin(width, height) * 0.27;
+    QRectF badge(0, 0, diameter, diameter);
+    badge.moveCenter(QPointF(width / 2.0, height / 2.0 - height * 0.06));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(255, 255, 255, 34));
+    painter.drawEllipse(badge);
+    painter.setBrush(QColor("#7dd3fc"));
+    QPainterPath play;
+    const qreal radius = diameter * 0.24;
+    play.moveTo(badge.center().x() - radius * 0.45, badge.center().y() - radius);
+    play.lineTo(badge.center().x() - radius * 0.45, badge.center().y() + radius);
+    play.lineTo(badge.center().x() + radius, badge.center().y());
+    play.closeSubpath();
+    painter.drawPath(play);
+
+    painter.setPen(QColor("#e5eefc"));
+    QFont font = painter.font();
+    font.setPointSizeF(qMax(8.0, width / 48.0));
+    font.setWeight(QFont::DemiBold);
+    painter.setFont(font);
+    painter.drawText(QRectF(14, 0, width - 28, height - 12), Qt::AlignLeft | Qt::AlignBottom | Qt::TextSingleLine,
+                     painter.fontMetrics().elidedText(title, Qt::ElideMiddle, qMax(40, width - 28)));
+    painter.end();
+    return pngBytes(image);
+}
+
+QString videoContentType(const QString &extension) {
+    if (extension == "mp4" || extension == "m4v")
+        return QStringLiteral("video/mp4");
+    if (extension == "mov")
+        return QStringLiteral("video/quicktime");
+    if (extension == "webm")
+        return QStringLiteral("video/webm");
+    if (extension == "mkv")
+        return QStringLiteral("video/x-matroska");
+    if (extension == "avi")
+        return QStringLiteral("video/x-msvideo");
+    return QStringLiteral("application/octet-stream");
+}
+
+QString videoRun(DocxWriteContext *context, const QTextCharFormat &format) {
+    const QString path = format.property(VideoPathProperty).toString();
+    QFile input(path);
+    if (path.isEmpty() || !input.open(QIODevice::ReadOnly))
+        return textRun(format, QStringLiteral("[Video: missing source]"));
+
+    QString title = format.property(VideoTitleProperty).toString();
+    if (title.isEmpty())
+        title = QFileInfo(path).fileName();
+    QString extension = QFileInfo(path).suffix().toLower();
+    if (extension.isEmpty())
+        extension = QStringLiteral("mp4");
+    const int index = context->videoIndex++;
+    const QString videoName = "video" + QString::number(index) + "." + extension;
+    const QString posterName = "video-poster" + QString::number(index) + ".png";
+    const QString movieRelationship = "rId" + QString::number(context->relationshipIndex++);
+    const QString posterRelationship = "rId" + QString::number(context->relationshipIndex++);
+    context->files.insert("word/media/" + videoName, input.readAll());
+    double width = format.property(MediaFormat::MediaWidthProperty).toDouble();
+    double height = format.property(MediaFormat::MediaHeightProperty).toDouble();
+    if (width <= 0)
+        width = 480;
+    if (height <= 0)
+        height = width * 9.0 / 16.0;
+    context->files.insert("word/media/" + posterName, videoPosterBytes(qRound(width), qRound(height), title));
+    context->videoExtensions.insert(extension);
+    context->relationships += "<Relationship Id=\"" + movieRelationship + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/movie\" Target=\"media/" + videoName + "\"/>";
+    context->relationships += "<Relationship Id=\"" + posterRelationship + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/" + posterName + "\"/>";
+
+    const QString shapeId = "_ixel_video_" + QString::number(index);
+    return "<w:r><w:pict><v:shape id=\"" + shapeId + "\" type=\"#_x0000_t75\" style=\"width:" + QString::number(width, 'f', 1)
+        + "px;height:" + QString::number(height, 'f', 1) + "px\" o:spid=\"" + shapeId + "\">"
+        + "<w:movie r:id=\"" + movieRelationship + "\"/>"
+        + "<v:imagedata r:id=\"" + posterRelationship + "\" r:pict=\"" + posterRelationship + "\" o:title=\"" + xmlEscape(title) + "\" o:movie=\"1\"/>"
+        + "</v:shape></w:pict></w:r>";
 }
 
 QString textRun(const QTextCharFormat &format, const QString &text) {
@@ -241,11 +342,15 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
             runs += imageRun(context, document, format.toImageFormat());
             continue;
         }
+        if (format.objectType() == MediaFormat::VideoObjectType) {
+            runs += videoRun(context, format);
+            continue;
+        }
         if (format.objectType() >= QTextFormat::UserObject) {
             const QString title = format.property(VideoTitleProperty).toString().isEmpty()
-                ? QStringLiteral("embedded video")
+                ? QStringLiteral("embedded object")
                 : format.property(VideoTitleProperty).toString();
-            runs += textRun(format, QStringLiteral("[Video: %1]").arg(title));
+            runs += textRun(format, QStringLiteral("[%1]").arg(title));
             continue;
         }
         QString run = textRun(format, fragment.text());
@@ -350,7 +455,8 @@ QString boolAttribute(const QDomElement &element) {
     return (value.isEmpty() || value == "1" || value == "true" || value == "on") ? QStringLiteral("yes") : QString();
 }
 
-QString readRun(const QDomElement &run, const QHash<QString, QString> &imageResources, const QHash<QString, QSize> &imageSizes) {
+QString readRun(const QDomElement &run, const QHash<QString, QString> &imageResources, const QHash<QString, QSize> &imageSizes,
+                const QHash<QString, QChar> &movieMarkers) {
     QString content;
     QString prefix;
     QString suffix;
@@ -413,6 +519,11 @@ QString readRun(const QDomElement &run, const QHash<QString, QString> &imageReso
             content += "&nbsp;&nbsp;&nbsp;&nbsp;";
         } else if (name == "br" || name == "cr") {
             content += "<br/>";
+        } else if (name == "pict") {
+            const QDomElement movie = firstDescendant(element, "movie");
+            const QString id = movie.attribute("r:id", movie.attribute("id"));
+            if (!id.isEmpty() && movieMarkers.contains(id))
+                content += movieMarkers.value(id);
         } else if (name == "drawing") {
             const QDomElement blip = firstDescendant(element, "blip");
             const QString id = blip.attribute("r:embed", blip.attribute("embed"));
@@ -440,7 +551,7 @@ QString readRun(const QDomElement &run, const QHash<QString, QString> &imageReso
 
 QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString> &imageResources, const QHash<QString, QSize> &imageSizes,
                       const QHash<QString, QString> &relationshipTargets, const QHash<QString, bool> &orderedByNumLevel,
-                      bool *listItem, bool *orderedList, int *listLevel) {
+                      const QHash<QString, QChar> &movieMarkers, bool *listItem, bool *orderedList, int *listLevel) {
     *listItem = false;
     *orderedList = false;
     *listLevel = 0;
@@ -496,12 +607,12 @@ QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString
                 }
             }
         } else if (child.localName() == "r") {
-            content += readRun(child, imageResources, imageSizes);
+            content += readRun(child, imageResources, imageSizes, movieMarkers);
         } else if (child.localName() == "hyperlink") {
             QString linked;
             for (QDomElement run = child.firstChildElement(); !run.isNull(); run = run.nextSiblingElement())
                 if (run.localName() == "r")
-                    linked += readRun(run, imageResources, imageSizes);
+                    linked += readRun(run, imageResources, imageSizes, movieMarkers);
             const QString target = relationshipTargets.value(child.attribute("r:id", child.attribute("id")));
             content += target.isEmpty() ? linked : "<a href=\"" + target + "\">" + linked + "</a>";
         }
@@ -559,6 +670,23 @@ QString renderListItems(const QVector<HtmlBodyItem> &items, int *index, int leve
     return html;
 }
 
+QString cacheEmbeddedVideo(const QByteArray &bytes, const QString &extension) {
+    if (bytes.isEmpty())
+        return {};
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    const QString directory = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/ixel/embedded-media";
+    if (directory.isEmpty() || !QDir().mkpath(directory))
+        return {};
+    QString suffix = extension.isEmpty() ? QStringLiteral("mp4") : extension;
+    const QString path = directory + "/" + hash + "." + suffix;
+    if (QFileInfo::exists(path) && QFileInfo(path).size() == bytes.size())
+        return path;
+    QFile output(path);
+    if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size())
+        return {};
+    return path;
+}
+
 bool convertWithLibreOffice(const QString &input, const QString &outputDirectory, const QString &format, QString *error) {
     const QString program = QStandardPaths::findExecutable("lowriter").isEmpty()
         ? QStandardPaths::findExecutable("libreoffice")
@@ -605,12 +733,34 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
 
     QDomDocument relationshipsDocument;
     QHash<QString, QString> relationshipTargets;
+    QHash<QString, QString> relationshipTypes;
     if (archive.entries.contains("word/_rels/document.xml.rels")
         && relationshipsDocument.setContent(archive.entries.value("word/_rels/document.xml.rels"))) {
         for (QDomElement rel = relationshipsDocument.documentElement().firstChildElement(); !rel.isNull(); rel = rel.nextSiblingElement()) {
-            if (rel.tagName() == "Relationship")
+            if (rel.tagName() == "Relationship") {
                 relationshipTargets.insert(rel.attribute("Id"), rel.attribute("Target"));
+                relationshipTypes.insert(rel.attribute("Id"), rel.attribute("Type"));
+            }
         }
+    }
+
+    QHash<QString, QChar> movieMarkers;
+    int embeddedVideoIndex = 0;
+    for (auto it = relationshipTargets.constBegin(); it != relationshipTargets.constEnd(); ++it) {
+        if (!relationshipTypes.value(it.key()).endsWith("/movie"))
+            continue;
+        const QString target = it.value();
+        const QByteArray bytes = archive.entries.value("word/" + target);
+        const QString extension = QFileInfo(target).suffix().toLower();
+        const QString path = cacheEmbeddedVideo(bytes, extension);
+        if (path.isEmpty())
+            continue;
+        EmbeddedVideo video;
+        video.marker = QChar(0xe000 + embeddedVideoIndex++);
+        video.path = path;
+        video.title = QFileInfo(target).fileName();
+        loaded->videos.append(video);
+        movieMarkers.insert(it.key(), video.marker);
     }
 
     QHash<QString, QString> imageResources;
@@ -678,7 +828,7 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
     for (QDomElement child = body.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
         if (child.localName() == "p") {
             HtmlBodyItem item;
-            item.html = readParagraph(child, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, &item.listItem, &item.ordered, &item.level);
+            item.html = readParagraph(child, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, &item.listItem, &item.ordered, &item.level);
             items.append(item);
         } else if (child.localName() == "tbl") {
             QString tableHtml = "<table border=\"0\" cellspacing=\"0\" cellpadding=\"8\">";
@@ -694,7 +844,7 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
                         if (paragraph.localName() == "p") {
                             bool listItem = false, ordered = false;
                             int listLevel = 0;
-                            tableHtml += readParagraph(paragraph, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, &listItem, &ordered, &listLevel);
+                            tableHtml += readParagraph(paragraph, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, &listItem, &ordered, &listLevel);
                         }
                     }
                     tableHtml += "</td>";
@@ -721,6 +871,40 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
     return true;
 }
 
+void DocumentIO::materializeEmbeddedVideos(QTextDocument *document, const LoadedDocument &loaded) {
+    if (!document || loaded.videos.isEmpty())
+        return;
+    struct Placement {
+        int position = 0;
+        EmbeddedVideo video;
+    };
+    QVector<Placement> placements;
+    const QString raw = document->toRawText();
+    for (const EmbeddedVideo &video : loaded.videos) {
+        int from = 0;
+        while (true) {
+            const int position = raw.indexOf(video.marker, from);
+            if (position < 0)
+                break;
+            placements.append({position, video});
+            from = position + 1;
+        }
+    }
+    std::sort(placements.begin(), placements.end(), [](const Placement &a, const Placement &b) { return a.position > b.position; });
+    for (const Placement &placement : placements) {
+        QTextCursor cursor(document);
+        cursor.setPosition(placement.position);
+        cursor.setPosition(placement.position + 1, QTextCursor::KeepAnchor);
+        QTextCharFormat format;
+        format.setObjectType(MediaFormat::VideoObjectType);
+        format.setProperty(MediaFormat::VideoPathProperty, placement.video.path);
+        format.setProperty(MediaFormat::VideoTitleProperty, placement.video.title);
+        format.setProperty(MediaFormat::MediaWidthProperty, placement.video.width);
+        format.setProperty(MediaFormat::MediaHeightProperty, placement.video.height);
+        cursor.insertText(QString(QChar(MediaFormat::ObjectReplacement)), format);
+    }
+}
+
 bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString *error) {
     DocxWriteContext context;
     QString body;
@@ -739,6 +923,7 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         "<w:document xmlns:wpc=\"http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas\" "
         "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" "
         "xmlns:o=\"urn:schemas-microsoft-com:office:office\" "
+        "xmlns:v=\"urn:schemas-microsoft-com:vml\" "
         "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" "
         "xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" "
         "xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\" "
@@ -767,8 +952,10 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         "<Default Extension=\"png\" ContentType=\"image/png\"/>"
         "<Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/>"
         "<Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>"
-        "<Default Extension=\"gif\" ContentType=\"image/gif\"/>"
-        "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>"
+        "<Default Extension=\"gif\" ContentType=\"image/gif\"/>";
+    for (const QString &extension : context.videoExtensions)
+        overrides += "<Default Extension=\"" + extension + "\" ContentType=\"" + videoContentType(extension) + "\"/>";
+    overrides += "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>"
         "<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>"
         "<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>"
         "<Override PartName=\"/docProps/app.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\"/>";

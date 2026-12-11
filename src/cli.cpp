@@ -44,8 +44,10 @@ bool loadIntoDocument(const QString &path, QTextDocument *document, QString *err
         document->setPlainText(loaded.plainText);
     else if (loaded.markdown)
         document->setMarkdown(loaded.plainText);
-    else
+    else {
         document->setHtml(loaded.html);
+        DocumentIO::materializeEmbeddedVideos(document, loaded);
+    }
     return true;
 }
 
