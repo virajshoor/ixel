@@ -38,6 +38,7 @@ LibreOffice is powerful but visually dated, and Microsoft Word does not run nati
 - Tables, including row and column insertion and deletion
 - Hyperlink insertion and removal
 - Find, replace, and replace-all
+- CSV-driven mail merge with `{{field}}` template placeholders
 - Page breaks
 - Date and date-time insertion
 - Embedded images pasted or inserted into the document
@@ -97,10 +98,11 @@ The same binary includes display-free document commands:
 ixel check document.docx --json
 ixel convert input.md output.docx --json
 ixel export document.docx output.pdf --json
+ixel merge template.docx data.csv merged-output --format docx --json
 ixel --version
 ```
 
-`check` reports basic document statistics, `convert` writes another document format, and `export` writes PDF output.
+`check` reports basic document statistics, `convert` writes another document format, `export` writes PDF output, and `merge` writes one output document per CSV row. The GUI exposes the same mail-merge flow through **Insert → Mail merge…**. Template fields use double braces, such as `{{name}}`.
 
 ## Focused mode
 
@@ -151,10 +153,10 @@ IXEL_RECORD_MP4=/tmp/ixel.mp4 IXEL_RECORD_MS=5000 IXEL_RECORD_FPS=30 \
 
 Ixel implements a practical Word-core editing surface, not every Microsoft Word feature.
 
-- Only ARM64 was built and validated in the current development environment; x86 is portable in principle but untested.
+- x86_64 is compile- and unit-test-validated in GitHub Actions; local GUI/runtime validation was performed on ARM64.
 - Legacy `.doc` conversion depends on headless LibreOffice.
 - Embedded videos are editor previews/placeholders, not playable media inside exported DOCX/PDF.
-- Advanced Word features such as macros, comments, tracked changes, equations, citations, mail merge, footnotes, and exact Word layout fidelity remain absent or limited.
+- Advanced Word features such as macros, comments, tracked changes, equations, citations, footnotes, and exact Word layout fidelity remain absent or limited.
 - The DOCX checker proves bounded structural package integrity, not pixel-perfect Microsoft Word compatibility.
 - Complex documents may round-trip with simplified formatting.
 

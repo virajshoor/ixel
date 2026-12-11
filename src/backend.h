@@ -82,6 +82,7 @@ public:
     Q_INVOKABLE bool openDocument(const QString &path);
     Q_INVOKABLE bool saveDocument(const QString &path = {});
     Q_INVOKABLE bool exportPdf(const QString &path);
+    Q_INVOKABLE bool mailMerge(const QString &csvPath, const QString &outputDirectory);
     Q_INVOKABLE bool printDocument();
 
     Q_INVOKABLE void updateCursor(int position, int selectionStart, int selectionEnd);

@@ -23,7 +23,7 @@ int main(int argc, char *argv[]) {
     // even inspect its arguments.
     for (int i = 1; i < argc; ++i) {
         const QString argument = QString::fromLocal8Bit(argv[i]);
-        if (argument == "check" || argument == "convert" || argument == "export" || argument == "--help"
+        if (argument == "check" || argument == "convert" || argument == "export" || argument == "merge" || argument == "--help"
             || argument == "-h" || argument == "--version" || argument == "-v") {
             qputenv("QT_QPA_PLATFORM", "offscreen");
             break;

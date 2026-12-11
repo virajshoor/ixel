@@ -783,6 +783,10 @@ ApplicationWindow {
             onTriggered: backend.insertPageBreak()
         }
         MenuItem {
+            text: qsTr("Mail merge…")
+            onTriggered: mergeCsvDialog.open()
+        }
+        MenuItem {
             text: qsTr("Image…")
             onTriggered: imageDialog.open()
         }
@@ -991,6 +995,24 @@ ApplicationWindow {
         fileMode: FileDialog.OpenFile
         nameFilters: [qsTr("Videos (*.mp4 *.mov *.mkv *.webm *.avi *.m4v)"), qsTr("All files (*)")]
         onAccepted: backend.insertVideo(selectedFile)
+    }
+
+    FileDialog {
+        id: mergeCsvDialog
+        title: qsTr("Choose mail merge data")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [qsTr("CSV data (*.csv)"), qsTr("All files (*)")]
+        onAccepted: {
+            mergeFolderDialog.csvPath = selectedFile
+            mergeFolderDialog.open()
+        }
+    }
+
+    FolderDialog {
+        id: mergeFolderDialog
+        property url csvPath
+        title: qsTr("Choose merge output folder")
+        onAccepted: backend.mailMerge(csvPath, selectedFolder)
     }
 
     ColorDialog {

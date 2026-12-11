@@ -18,6 +18,7 @@
 
 #include "backend.h"
 #include "documentio.h"
+#include "mailmerge.h"
 #include "mediaformat.h"
 #include "theme.h"
 #include "translator.h"
@@ -359,6 +360,69 @@ private slots:
         QCOMPARE(spacingRoundTripFormat.bottomMargin(), 18.0);
         QCOMPARE(spacingRoundTripFormat.indent(), 2);
         QCOMPARE(spacingRoundTripFormat.lineHeight(), 150.0);
+    }
+
+    void mailMergeParsesCsvAndPreservesTemplateFormatting() {
+        QTemporaryDir dir;
+        const QString csv = dir.filePath("data.csv");
+        QVERIFY(write(csv, "name,total,note\n"
+                           "Ada,12,\"first line\nsecond line\"\n"
+                           "\"Bob, Jr.\",15,plain\n"));
+        QStringList headers;
+        QVector<MailMerge::Row> rows;
+        QString error;
+        QVERIFY2(MailMerge::readCsv(csv, &headers, &rows, &error), qPrintable(error));
+        QCOMPARE(headers, QStringList({"name", "total", "note"}));
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.at(0).value("note"), QString("first line\nsecond line"));
+        QCOMPARE(rows.at(1).value("name"), QString("Bob, Jr."));
+
+        QTextDocument document;
+        document.setHtml("<p>Hello <b>{{name}}</b>, you owe {{ total }}.<br>{{note}}</p>");
+        QCOMPARE(MailMerge::fieldsInDocument(&document), QStringList({"name", "note", "total"}));
+        QVERIFY2(MailMerge::mergeIntoDocument(&document, rows.at(0), &error), qPrintable(error));
+        QVERIFY(!document.toRawText().contains("{{"));
+        QVERIFY(document.toRawText().contains("Hello Ada, you owe 12."));
+        QVERIFY(document.toRawText().contains(QString("first line") + QChar(0x2028) + "second line"));
+        bool boldAda = false;
+        for (QTextBlock block = document.begin(); block.isValid(); block = block.next())
+            for (auto it = block.begin(); !it.atEnd(); ++it)
+                if (it.fragment().text() == "Ada" && it.fragment().charFormat().fontWeight() >= QFont::Bold)
+                    boldAda = true;
+        QVERIFY(boldAda);
+    }
+
+    void mailMergeWritesOneDocumentPerCsvRow() {
+        QTemporaryDir dir;
+        const QString csv = dir.filePath("data.csv");
+        QVERIFY(write(csv, "name,total\nAda,12\nBob,15\n"));
+        QTextDocument document;
+        document.setHtml("<h1>Invoice</h1><p>Dear {{name}}, your total is {{total}}.</p>");
+
+        MailMerge::Result result;
+        QString error;
+        QVERIFY2(MailMerge::mergeDocuments(&document, csv, dir.filePath("out"), "docx", "name", &result, &error), qPrintable(error));
+        QCOMPARE(result.rowCount, 2);
+        QCOMPARE(result.outputs.size(), 2);
+        QVERIFY(result.outputs.at(0).endsWith("Ada.docx"));
+        QVERIFY(result.outputs.at(1).endsWith("Bob.docx"));
+
+        DocumentIO::LoadedDocument loaded;
+        QVERIFY2(DocumentIO::readDocx(result.outputs.at(0), &loaded, &error), qPrintable(error));
+        QVERIFY(loaded.html.contains("Dear Ada, your total is 12."));
+        QVERIFY(!loaded.html.contains("{{"));
+    }
+
+    void backendRunsMailMergeWithoutBlockingTheEditor() {
+        QTemporaryDir dir;
+        const QString csv = dir.filePath("data.csv");
+        QVERIFY(write(csv, "name\nAda\nBob\n"));
+        Backend backend;
+        backend.document()->setHtml("<p>Dear {{name}}</p>");
+        QVERIFY(backend.mailMerge(csv, dir.filePath("merged")));
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("merged/merged-001.docx")));
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath("merged/merged-002.docx")));
+        QTRY_COMPARE(backend.statusMessage(), QString("Mail merge completed"));
     }
 
     void themeFallsBack() {

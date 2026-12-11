@@ -29,6 +29,9 @@ jobs:
           sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
 
+      - name: Record build architecture
+        run: uname -m
+
       - name: Build
         run: su tester -c bin/build
 

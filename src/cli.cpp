@@ -1,10 +1,12 @@
 #include "cli.h"
 
 #include "documentio.h"
+#include "mailmerge.h"
 #include "mediaformat.h"
 #include "videoobject.h"
 
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -24,6 +26,7 @@ QString usage() {
         "  ixel check <document> [--json]\n"
         "  ixel convert <input> <output> [--json]\n"
         "  ixel export <input> <output.pdf> [--json]\n"
+        "  ixel merge <template> <data.csv> <output-folder> [--format docx|html|txt|md] [--name-field field] [--json]\n"
         "  ixel --version\n");
 }
 
@@ -87,16 +90,29 @@ int runIxelCli(const QStringList &arguments, bool *handled) {
         return 0;
 
     const QString command = args.constFirst();
-    if (command != "check" && command != "convert" && command != "export")
+    if (command != "check" && command != "convert" && command != "export" && command != "merge")
         return 0;
     *handled = true;
     const bool json = args.contains("--json");
+    QString mergeFormat = QStringLiteral("docx");
+    QString mergeNameField;
     QStringList positional;
-    for (const QString &arg : args.mid(1))
-        if (!arg.startsWith('-'))
+    for (int i = 1; i < args.size(); ++i) {
+        const QString arg = args.at(i);
+        if (command == "merge" && arg == "--format" && i + 1 < args.size()) {
+            mergeFormat = args.at(++i);
+        } else if (command == "merge" && arg.startsWith("--format=")) {
+            mergeFormat = arg.section('=', 1);
+        } else if (command == "merge" && arg == "--name-field" && i + 1 < args.size()) {
+            mergeNameField = args.at(++i);
+        } else if (command == "merge" && arg.startsWith("--name-field=")) {
+            mergeNameField = arg.section('=', 1);
+        } else if (!arg.startsWith('-')) {
             positional << arg;
+        }
+    }
 
-    const int expected = command == "check" ? 1 : 2;
+    const int expected = command == "check" ? 1 : command == "merge" ? 3 : 2;
     if (positional.size() != expected) {
         QJsonObject result = baseResult(command, false);
         result.insert("error", "wrong number of file arguments");
@@ -122,6 +138,23 @@ int runIxelCli(const QStringList &arguments, bool *handled) {
         result.insert("images", images);
         result.insert("message", QStringLiteral("%1 words, %2 images").arg(wordCount(document)).arg(images));
         return finish(result, json);
+    }
+
+    if (command == "merge") {
+        MailMerge::Result merge;
+        const bool ok = MailMerge::mergeDocuments(&document, positional.at(1), positional.at(2), mergeFormat, mergeNameField, &merge, &error);
+        QJsonObject result = baseResult(command, ok);
+        result.insert("input", QFileInfo(positional.constFirst()).absoluteFilePath());
+        result.insert("data", QFileInfo(positional.at(1)).absoluteFilePath());
+        result.insert("output", QFileInfo(positional.at(2)).absoluteFilePath());
+        result.insert("rows", merge.rowCount);
+        result.insert("fields", QJsonArray::fromStringList(merge.fields));
+        result.insert("files", QJsonArray::fromStringList(merge.outputs));
+        if (!ok)
+            result.insert("error", error);
+        else
+            result.insert("message", QStringLiteral("%1 documents merged").arg(merge.rowCount));
+        return finish(result, json, error);
     }
 
     const QString output = positional.at(1);

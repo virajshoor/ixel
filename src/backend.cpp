@@ -1,6 +1,7 @@
 #include "backend.h"
 
 #include "documentio.h"
+#include "mailmerge.h"
 
 #include <QClipboard>
 #include <QFileInfo>
@@ -242,6 +243,44 @@ bool Backend::exportPdf(const QString &pathOrUrl) {
             return;
         }
         setStatus(tr("PDF exported"));
+    });
+    worker->start();
+    return true;
+}
+
+bool Backend::mailMerge(const QString &csvPathOrUrl, const QString &outputDirectoryOrUrl) {
+    if (m_busy) {
+        setStatus(tr("Wait for the current document operation"), true);
+        return false;
+    }
+    const QString csvPath = normalizedPath(csvPathOrUrl);
+    const QString outputDirectory = normalizedPath(outputDirectoryOrUrl);
+    if (csvPath.isEmpty() || outputDirectory.isEmpty()) {
+        setStatus(tr("Choose the CSV data and output folder"), true);
+        return false;
+    }
+
+    QTextDocument *copy = m_document->clone();
+    struct Result {
+        MailMerge::Result merge;
+        QString error;
+        bool ok = false;
+    };
+    auto result = std::make_shared<Result>();
+    beginJob();
+    setStatus(tr("Merging documents…"));
+    QThread *worker = QThread::create([copy, csvPath, outputDirectory, result] {
+        result->ok = MailMerge::mergeDocuments(copy, csvPath, outputDirectory, QStringLiteral("docx"), {}, &result->merge, &result->error);
+        delete copy;
+    });
+    connect(worker, &QThread::finished, this, [this, worker, result] {
+        worker->deleteLater();
+        finishJob();
+        if (!result->ok) {
+            setStatus(result->error, true);
+            return;
+        }
+        setStatus(tr("Mail merge completed"));
     });
     worker->start();
     return true;
