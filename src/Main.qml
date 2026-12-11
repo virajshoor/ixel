@@ -779,6 +779,14 @@ ApplicationWindow {
             onTriggered: linkDialog.open()
         }
         MenuItem {
+            text: qsTr("Comment…")
+            onTriggered: commentDialog.open()
+        }
+        MenuItem {
+            text: qsTr("Footnote…")
+            onTriggered: footnoteDialog.open()
+        }
+        MenuItem {
             text: qsTr("Page break")
             onTriggered: backend.insertPageBreak()
         }
@@ -952,6 +960,92 @@ ApplicationWindow {
             TextField { id: linkUrl; implicitWidth: 320; placeholderText: "https://example.com" }
             Label { text: qsTr("Text to display") }
             TextField { id: linkText; implicitWidth: 320 }
+        }
+    }
+
+    Dialog {
+        id: commentDialog
+        objectName: "commentDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Insert comment")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        onOpened: {
+            commentAuthor.text = ""
+            commentText.text = ""
+            commentAnchor.text = editor.selectedText
+            commentText.forceActiveFocus()
+        }
+        onAccepted: backend.insertComment(commentText.text, commentAuthor.text)
+
+        GridLayout {
+            columns: 2
+            rowSpacing: 12
+            columnSpacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label { text: qsTr("Author") }
+            TextField { id: commentAuthor; implicitWidth: 360 }
+            Label {
+                id: commentAnchorLabel
+                text: qsTr("Anchor text")
+                visible: commentAnchor.text.length > 0
+            }
+            Label {
+                id: commentAnchor
+                Layout.preferredWidth: 360
+                wrapMode: Text.Wrap
+                color: win.muted
+                visible: text.length > 0
+            }
+            Label { text: qsTr("Comment") }
+            TextArea {
+                id: commentText
+                implicitWidth: 360
+                implicitHeight: 110
+                wrapMode: TextEdit.Wrap
+            }
+        }
+    }
+
+    Dialog {
+        id: footnoteDialog
+        objectName: "footnoteDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Insert footnote")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        onOpened: {
+            footnoteText.text = ""
+            footnoteText.forceActiveFocus()
+        }
+        onAccepted: backend.insertFootnote(footnoteText.text)
+
+        GridLayout {
+            columns: 2
+            rowSpacing: 12
+            columnSpacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label { text: qsTr("Footnote") }
+            TextArea {
+                id: footnoteText
+                implicitWidth: 360
+                implicitHeight: 110
+                wrapMode: TextEdit.Wrap
+            }
         }
     }
 

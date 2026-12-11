@@ -4,7 +4,9 @@
 
 #include <QPainter>
 #include <QPainterPath>
+#include <QTextBlock>
 #include <QTextDocument>
+#include <QTextFragment>
 
 namespace {
 
@@ -14,6 +16,26 @@ int kindOf(const QTextFormat &format) {
 
 QString annotationText(const QTextFormat &format) {
     return format.property(MediaFormat::AnnotationTextProperty).toString();
+}
+
+int footnoteOrdinal(QTextDocument *document, int position, const QTextFormat &format) {
+    if (!document || position < 0)
+        return qMax(1, format.property(MediaFormat::AnnotationIdProperty).toInt());
+    int ordinal = 0;
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid() || fragment.charFormat().objectType() != MediaFormat::AnnotationObjectType
+                || fragment.charFormat().property(MediaFormat::AnnotationKindProperty).toInt() != MediaFormat::FootnoteAnnotation)
+                continue;
+            if (fragment.position() > position)
+                return qMax(1, ordinal);
+            ++ordinal;
+            if (fragment.position() == position)
+                return ordinal;
+        }
+    }
+    return qMax(1, ordinal);
 }
 
 } // namespace
@@ -35,24 +57,30 @@ QString AnnotationObject::displayText(const QTextFormat &format) {
     }
 }
 
-QSizeF AnnotationObject::intrinsicSize(QTextDocument *, int, const QTextFormat &format) {
+QString AnnotationObject::displayText(const QTextFormat &format, QTextDocument *document, int position) {
+    if (kindOf(format) == MediaFormat::FootnoteAnnotation)
+        return QString::number(footnoteOrdinal(document, position, format));
+    return displayText(format);
+}
+
+QSizeF AnnotationObject::intrinsicSize(QTextDocument *document, int position, const QTextFormat &format) {
     const int kind = kindOf(format);
     if (kind == MediaFormat::CommentAnnotation)
         return {24.0, 18.0};
     if (kind == MediaFormat::FootnoteAnnotation)
-        return {qMax(10.0, 8.0 + displayText(format).size() * 5.5), 13.0};
+        return {qMax(10.0, 8.0 + displayText(format, document, position).size() * 5.5), 13.0};
     if (kind == MediaFormat::EquationAnnotation)
         return {qMax(34.0, displayText(format).size() * 7.0 + 14.0), 20.0};
     return {qMax(36.0, displayText(format).size() * 6.2 + 14.0), 19.0};
 }
 
-void AnnotationObject::drawObject(QPainter *painter, const QRectF &rect, QTextDocument *, int, const QTextFormat &format) {
+void AnnotationObject::drawObject(QPainter *painter, const QRectF &rect, QTextDocument *document, int position, const QTextFormat &format) {
     if (!painter)
         return;
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
     const int kind = kindOf(format);
-    const QString text = displayText(format);
+    const QString text = displayText(format, document, position);
 
     if (kind == MediaFormat::FootnoteAnnotation) {
         QFont font = painter->font();

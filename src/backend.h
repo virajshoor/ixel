@@ -1,5 +1,6 @@
 #pragma once
 
+#include "annotationdata.h"
 #include "annotationobject.h"
 #include "documentio.h"
 #include "mediaformat.h"
@@ -124,6 +125,8 @@ public:
 
     Q_INVOKABLE bool insertImage(const QString &path);
     Q_INVOKABLE bool insertVideo(const QString &path);
+    Q_INVOKABLE bool insertComment(const QString &text, const QString &author);
+    Q_INVOKABLE bool insertFootnote(const QString &text);
     Q_INVOKABLE bool clipboardHasMedia() const;
     Q_INVOKABLE bool pasteClipboard();
     Q_INVOKABLE void clearStatus();
@@ -152,6 +155,8 @@ private:
     void beginJob();
     void finishJob();
     void applyLoadedDocument(const QString &path, const DocumentIO::LoadedDocument &loaded);
+    void insertAnnotationObject(const MediaFormat::Annotation &annotation);
+    int nextAnnotationId(int kind) const;
 
     QTextDocument *m_document = nullptr;
     VideoObject m_videoObject;

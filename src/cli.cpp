@@ -1,5 +1,6 @@
 #include "cli.h"
 
+#include "annotationdata.h"
 #include "annotationobject.h"
 #include "documentio.h"
 #include "mailmerge.h"
@@ -44,8 +45,10 @@ bool loadIntoDocument(const QString &path, QTextDocument *document, QString *err
         document->setPlainText(loaded.plainText);
     else if (loaded.markdown)
         document->setMarkdown(loaded.plainText);
-    else
+    else {
         document->setHtml(loaded.html);
+        MediaFormat::restoreAnnotationObjects(document);
+    }
     return true;
 }
 
