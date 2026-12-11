@@ -40,7 +40,7 @@ Covered production code.
 - `src/ziputils.cpp`: `ZipUtils::writeArchive`.
 - `src/cli.cpp`: the production `convert` command path.
 
-Last confirmed sync commit: `4dea86a` (`Add the headless launch video pipeline`). If any covered file changes after that commit, rerun this checker and review whether the corpus or invariants need to change. Move the sync commit forward only after confirming that the verification still describes the code at the newer commit.
+Last confirmed sync commit: `632933a` (`Add semantic comments and footnotes with DOCX round-trip`). If any covered file changes after that commit, rerun this checker and review whether the corpus or invariants need to change. Move the sync commit forward only after confirming that the verification still describes the code at the newer commit.
 
 ## Run
 
