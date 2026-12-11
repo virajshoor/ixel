@@ -25,6 +25,8 @@
 #include "legacydoc.h"
 #include "mailmerge.h"
 #include "mediaformat.h"
+#include "revisiondata.h"
+#include "revisionformat.h"
 #include "theme.h"
 #include "translator.h"
 #include "ziputils.h"
@@ -93,6 +95,31 @@ QList<MediaFormat::Annotation> annotationsInDocument(QTextDocument *document, in
         }
     }
     return annotations;
+}
+
+QTextCharFormat formatAt(QTextDocument *document, int position) {
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (fragment.isValid() && position >= fragment.position() && position < fragment.position() + fragment.length())
+                return fragment.charFormat();
+        }
+    }
+    return {};
+}
+
+void replaceRange(QTextDocument *document, int position, int length, const QString &replacement) {
+    QTextCursor cursor(document);
+    cursor.setPosition(position);
+    cursor.setPosition(position + length, QTextCursor::KeepAnchor);
+    cursor.insertText(replacement);
+}
+
+void deleteRange(QTextDocument *document, int position, int length) {
+    QTextCursor cursor(document);
+    cursor.setPosition(position);
+    cursor.setPosition(position + length, QTextCursor::KeepAnchor);
+    cursor.removeSelectedText();
 }
 
 // The placeholders in a text, sorted: %1 to %99, and the count (%n, %Ln).
@@ -398,6 +425,118 @@ private slots:
             }
         }
         QCOMPARE(visibleNotes, QStringList({"1", "2"}));
+}
+
+    void backendTracksDocumentEdits() {
+        Backend backend;
+        backend.document()->setPlainText("base");
+        backend.setTrackChanges(true);
+        QTextCursor cursor(backend.document());
+        cursor.movePosition(QTextCursor::End);
+        cursor.insertText(" plus");
+
+        QCOMPARE(backend.document()->toRawText(), QString("base plus"));
+        QCOMPARE(backend.revisionCount(), 1);
+        const QTextCharFormat inserted = formatAt(backend.document(), backend.document()->characterCount() - 2);
+        QCOMPARE(inserted.property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Insertion);
+        QVERIFY(inserted.fontUnderline());
+        QVERIFY(!inserted.property(RevisionFormat::AuthorProperty).toString().isEmpty());
+        QVERIFY(!inserted.property(RevisionFormat::DateProperty).toString().isEmpty());
+
+        deleteRange(backend.document(), 0, 1);
+        QCOMPARE(backend.document()->toRawText(), QString("base plus"));
+        QCOMPARE(backend.revisionCount(), 2);
+        const QTextCharFormat deleted = formatAt(backend.document(), 0);
+        QCOMPARE(deleted.property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
+        QVERIFY(deleted.fontStrikeOut());
+
+        backend.updateCursor(0, 0, 0);
+        QVERIFY(backend.acceptChangeAtCursor());
+        QCOMPARE(backend.document()->toRawText(), QString("ase plus"));
+        QCOMPARE(backend.revisionCount(), 1);
+        QCOMPARE(backend.rejectAllChanges(), 1);
+        QCOMPARE(backend.document()->toRawText(), QString("ase"));
+        QCOMPARE(backend.revisionCount(), 0);
+    }
+
+    void backendAcceptsAndRejectsRepresentativeChanges() {
+        Backend inserted;
+        inserted.setTrackChanges(true);
+        QTextCursor insertCursor(inserted.document());
+        insertCursor.insertText("new text");
+        QCOMPARE(inserted.acceptAllChanges(), 1);
+        QCOMPARE(inserted.document()->toRawText(), QString("new text"));
+        QCOMPARE(inserted.revisionCount(), 0);
+        QVERIFY(!formatAt(inserted.document(), 0).fontUnderline());
+
+        Backend deleted;
+        deleted.document()->setPlainText("abc");
+        deleted.setTrackChanges(true);
+        deleteRange(deleted.document(), 1, 1);
+        QCOMPARE(deleted.document()->toRawText(), QString("abc"));
+        QCOMPARE(deleted.rejectAllChanges(), 1);
+        QCOMPARE(deleted.document()->toRawText(), QString("abc"));
+        QCOMPARE(deleted.revisionCount(), 0);
+        QVERIFY(!formatAt(deleted.document(), 1).fontStrikeOut());
+
+        Backend acceptedReplacement;
+        acceptedReplacement.document()->setPlainText("hello world");
+        acceptedReplacement.setTrackChanges(true);
+        replaceRange(acceptedReplacement.document(), 6, 5, "there");
+        QCOMPARE(acceptedReplacement.document()->toRawText(), QString("hello worldthere"));
+        QCOMPARE(formatAt(acceptedReplacement.document(), 6).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
+        QCOMPARE(formatAt(acceptedReplacement.document(), 11).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Insertion);
+        QCOMPARE(acceptedReplacement.acceptAllChanges(), 2);
+        QCOMPARE(acceptedReplacement.document()->toRawText(), QString("hello there"));
+        QCOMPARE(acceptedReplacement.revisionCount(), 0);
+
+        Backend rejectedReplacement;
+        rejectedReplacement.document()->setPlainText("hello world");
+        rejectedReplacement.setTrackChanges(true);
+        replaceRange(rejectedReplacement.document(), 6, 5, "there");
+        QCOMPARE(rejectedReplacement.rejectAllChanges(), 2);
+        QCOMPARE(rejectedReplacement.document()->toRawText(), QString("hello world"));
+        QCOMPARE(rejectedReplacement.revisionCount(), 0);
+    }
+
+    void docxWritesTrackedChangesAndPdfExports() {
+        QTemporaryDir dir;
+        Backend backend;
+        backend.document()->setPlainText("hello world");
+        backend.setTrackChanges(true);
+        replaceRange(backend.document(), 6, 5, "there");
+
+        const QString docx = dir.filePath("tracked.docx");
+        QString error;
+        QVERIFY2(DocumentIO::writeDocx(backend.document(), docx, &error), qPrintable(error));
+        ZipUtils::Archive archive;
+        QVERIFY2(ZipUtils::readArchive(docx, &archive, &error), qPrintable(error));
+        const QString xml = QString::fromUtf8(archive.entries.value("word/document.xml"));
+        QDomDocument parsed;
+        QVERIFY(parsed.setContent(xml.toUtf8()));
+        QVERIFY(xml.contains("<w:ins"));
+        QVERIFY(xml.contains("<w:del"));
+        QVERIFY(xml.contains("w:author="));
+        QVERIFY(xml.contains("w:date="));
+        QVERIFY(xml.contains("<w:delText xml:space=\"preserve\">world</w:delText>"));
+        QVERIFY(xml.contains("<w:t xml:space=\"preserve\">there</w:t>"));
+
+        Backend opened;
+        QVERIFY2(opened.openDocument(docx), qPrintable(opened.statusMessage()));
+        QTRY_COMPARE_WITH_TIMEOUT(opened.document()->toRawText(), QString("hello worldthere"), 5000);
+        QCOMPARE(opened.revisionCount(), 2);
+        QCOMPARE(formatAt(opened.document(), 6).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
+        QCOMPARE(formatAt(opened.document(), 11).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Insertion);
+        QCOMPARE(opened.rejectAllChanges(), 2);
+        QCOMPARE(opened.document()->toRawText(), QString("hello world"));
+        QCOMPARE(opened.revisionCount(), 0);
+
+        const QString pdf = dir.filePath("tracked.pdf");
+        QVERIFY2(DocumentIO::exportPdf(backend.document(), pdf, MediaFormat::VideoObjectType, nullptr,
+                                      MediaFormat::AnnotationObjectType, nullptr, &error), qPrintable(error));
+        QVERIFY(QFileInfo(pdf).size() > 100);
+        QVERIFY(formatAt(backend.document(), 6).fontStrikeOut());
+        QVERIFY(formatAt(backend.document(), 11).fontUnderline());
     }
 
     void backendSavesOpensMediaAndExportsPdf() {
@@ -1160,6 +1299,25 @@ private slots:
         QTRY_VERIFY(!equationDialog->property("opened").toBool());
         QCOMPARE(backend.document()->toRawText().count(QChar(MediaFormat::ObjectReplacement)), 2);
         QCOMPARE(annotationFormats(backend.document()).size(), 2);
+        backend.document()->setPlainText("ab");
+        backend.setTrackChanges(true);
+        auto *trackingState = item(window->contentItem(), "trackingState");
+        QVERIFY(trackingState);
+        QVERIFY(trackingState->property("visible").toBool());
+        QVERIFY(item(window->contentItem(), "reviewMenuButton"));
+        editor->setFocus(true);
+        QVERIFY(editor->setProperty("cursorPosition", 2));
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_COMPARE(backend.document()->toRawText(), QString("abc"));
+        QCOMPARE(backend.revisionCount(), 1);
+        QCOMPARE(formatAt(backend.document(), 2).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Insertion);
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTRY_COMPARE(backend.revisionCount(), 0);
+        QCOMPARE(backend.document()->toRawText(), QString("ab"));
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTRY_COMPARE(backend.revisionCount(), 1);
+        QCOMPARE(backend.document()->toRawText(), QString("ab"));
+        QCOMPARE(formatAt(backend.document(), 1).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

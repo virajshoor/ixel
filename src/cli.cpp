@@ -5,6 +5,7 @@
 #include "documentio.h"
 #include "mailmerge.h"
 #include "mediaformat.h"
+#include "revisiondata.h"
 #include "videoobject.h"
 
 #include <QFileInfo>
@@ -49,6 +50,7 @@ bool loadIntoDocument(const QString &path, QTextDocument *document, QString *err
         document->setHtml(loaded.html);
         DocumentIO::materializeEmbeddedVideos(document, loaded);
         MediaFormat::restoreAnnotationObjects(document);
+        RevisionFormat::restoreRevisionRanges(document);
     }
     return true;
 }

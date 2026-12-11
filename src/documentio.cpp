@@ -3,6 +3,8 @@
 #include "legacydoc.h"
 #include "annotationdata.h"
 #include "mediaformat.h"
+#include "revisiondata.h"
+#include "revisionformat.h"
 #include "ziputils.h"
 
 #include <QAbstractTextDocumentLayout>
@@ -198,7 +200,7 @@ QString imageRun(DocxWriteContext *context, QTextDocument *document, const QText
            "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>";
 }
 
-QString textRun(const QTextCharFormat &format, const QString &text);
+QString textRun(const QTextCharFormat &format, const QString &text, bool deleted = false);
 
 QByteArray videoPosterBytes(int width, int height, const QString &title) {
     width = qBound(160, width, 960);
@@ -289,8 +291,9 @@ QString videoRun(DocxWriteContext *context, const QTextCharFormat &format) {
         + "</v:shape></w:pict></w:r>";
 }
 
-QString textRun(const QTextCharFormat &format, const QString &text) {
+QString textRun(const QTextCharFormat &format, const QString &text, bool deleted) {
     const QString properties = runProperties(format);
+    const QString textElement = deleted ? QStringLiteral("w:delText") : QStringLiteral("w:t");
     QString runContent;
     for (int i = 0; i < text.size(); ++i) {
         const QChar c = text[i];
@@ -306,7 +309,7 @@ QString textRun(const QTextCharFormat &format, const QString &text) {
         while (end < text.size() && text[end] != '\t' && text[end] != QChar(0x2028) && text[end] != '\n')
             ++end;
         const QString piece = text.mid(i, end - i);
-        runContent += "<w:t xml:space=\"preserve\">" + xmlEscape(piece) + "</w:t>";
+        runContent += "<" + textElement + " xml:space=\"preserve\">" + xmlEscape(piece) + "</" + textElement + ">";
         i = end - 1;
     }
     if (runContent.isEmpty())
@@ -382,6 +385,17 @@ QString sourcesXml(const QList<MediaFormat::Annotation> &citations) {
 }
 
 
+QString revisionWrapper(const QTextCharFormat &format, const QString &run) {
+    const int type = format.property(RevisionFormat::TypeProperty).toInt();
+    if (type != RevisionFormat::Insertion && type != RevisionFormat::Deletion)
+        return run;
+    const QString name = type == RevisionFormat::Insertion ? QStringLiteral("w:ins") : QStringLiteral("w:del");
+    const QString id = QString::number(format.property(RevisionFormat::IdProperty).toInt());
+    const QString author = xmlEscape(format.property(RevisionFormat::AuthorProperty).toString());
+    const QString date = xmlEscape(format.property(RevisionFormat::DateProperty).toString());
+    return "<" + name + " w:id=\"" + id + "\" w:author=\"" + author + "\" w:date=\"" + date + "\">" + run + "</" + name + ">";
+}
+
 QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const QTextBlock &block) {
     const QTextBlockFormat blockFormat = block.blockFormat();
     QString paragraphProperties;
@@ -456,12 +470,15 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
             runs += xml;
     };
     auto appendTextRun = [&](const QTextCharFormat &format, const QString &text) {
-        QString run = textRun(format, text);
+        const int revisionType = format.property(RevisionFormat::TypeProperty).toInt();
+        QString run = textRun(format, text, revisionType == RevisionFormat::Deletion);
         if (!run.isEmpty() && format.isAnchor() && !format.anchorHref().isEmpty()) {
             const QString relationship = "rId" + QString::number(context->relationshipIndex++);
             context->relationships += "<Relationship Id=\"" + relationship + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"" + xmlEscape(format.anchorHref()) + "\" TargetMode=\"External\"/>";
             run = "<w:hyperlink r:id=\"" + relationship + "\">" + run + "</w:hyperlink>";
         }
+        if (!run.isEmpty())
+            run = revisionWrapper(format, run);
         runs += run;
     };
 
@@ -779,7 +796,7 @@ QString readRun(const QDomElement &run, const QHash<QString, QString> &imageReso
             continue;
         const QDomElement element = child.toElement();
         const QString name = element.localName();
-        if (name == "t") {
+        if (name == "t" || name == "delText") {
             content += htmlEscape(element.text());
         } else if (name == "tab") {
             content += "&nbsp;&nbsp;&nbsp;&nbsp;";
@@ -820,7 +837,7 @@ void appendPlainText(const QDomNode &node, QString *text) {
         if (!child.isElement())
             continue;
         const QDomElement element = child.toElement();
-        if (element.localName() == "t")
+        if (element.localName() == "t" || element.localName() == "delText")
             *text += element.text();
         else if (element.localName() == "br" || element.localName() == "cr")
             *text += '\n';
@@ -937,6 +954,24 @@ QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString
                 annotation.text = equation;
                 content += MediaFormat::annotationMarker(annotation);
             }
+        } else if (child.localName() == "ins" || child.localName() == "del") {
+            RevisionFormat::Info revision;
+            revision.type = child.localName() == "ins" ? RevisionFormat::Insertion : RevisionFormat::Deletion;
+            revision.id = child.attribute("w:id", child.attribute("id")).toInt();
+            revision.author = child.attribute("w:author", child.attribute("author"));
+            revision.date = child.attribute("w:date", child.attribute("date"));
+            QString revised;
+            for (QDomElement run = child.firstChildElement(); !run.isNull(); run = run.nextSiblingElement()) {
+                if (run.localName() != "r")
+                    continue;
+                const QString runText = plainText(run);
+                for (auto range = activeCommentRanges.begin(); range != activeCommentRanges.end(); ++range)
+                    if (range.value())
+                        commentAnchors[range.key()] += runText;
+                revised += readRun(run, imageResources, imageSizes, movieMarkers);
+            }
+            if (!revised.isEmpty())
+                content += RevisionFormat::revisionStartMarker(revision) + revised + RevisionFormat::revisionEndMarker();
         } else if (child.localName() == "sdt") {
             MediaFormat::Annotation citation;
             if (readCitation(child, sources, &citation))

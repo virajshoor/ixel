@@ -44,6 +44,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool subscript READ subscript NOTIFY formatChanged)
     Q_PROPERTY(bool inTable READ inTable NOTIFY formatChanged)
     Q_PROPERTY(QString currentLink READ currentLink NOTIFY formatChanged)
+    Q_PROPERTY(bool trackChanges READ trackChanges WRITE setTrackChanges NOTIFY trackChangesChanged)
+    Q_PROPERTY(int revisionCount READ revisionCount NOTIFY revisionCountChanged)
+    Q_PROPERTY(bool revisionAtCursor READ revisionAtCursor NOTIFY revisionAtCursorChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -78,6 +81,9 @@ public:
     bool subscript() const { return m_subscript; }
     bool inTable() const { return m_inTable; }
     QString currentLink() const { return m_currentLink; }
+    bool trackChanges() const { return m_trackChanges; }
+    int revisionCount() const { return m_revisionRanges.size(); }
+    bool revisionAtCursor() const { return m_revisionAtCursor; }
 
     Q_INVOKABLE void attachDocument(QObject *quickDocument);
     Q_INVOKABLE void newDocument();
@@ -122,6 +128,11 @@ public:
     Q_INVOKABLE bool findPrevious(const QString &needle, bool caseSensitive = false);
     Q_INVOKABLE bool replaceCurrent(const QString &needle, const QString &replacement, bool caseSensitive = false);
     Q_INVOKABLE int replaceAll(const QString &needle, const QString &replacement, bool caseSensitive = false);
+    Q_INVOKABLE void setTrackChanges(bool enabled);
+    Q_INVOKABLE bool acceptChangeAtCursor();
+    Q_INVOKABLE bool rejectChangeAtCursor();
+    Q_INVOKABLE int acceptAllChanges();
+    Q_INVOKABLE int rejectAllChanges();
 
     Q_INVOKABLE bool insertImage(const QString &path);
     Q_INVOKABLE bool insertVideo(const QString &path);
@@ -142,8 +153,17 @@ signals:
     void undoRedoChanged();
     void formatChanged();
     void cursorSelectionRequested(int start, int end);
+    void trackChangesChanged();
+    void revisionCountChanged();
+    void revisionAtCursorChanged();
 
 private:
+    struct RevisionRange {
+        int type = 0;
+        int start = 0;
+        int end = 0;
+    };
+
     QTextCursor selectionCursor() const;
     QList<QTextBlock> selectedBlocks() const;
     void mergeCharFormat(const QTextCharFormat &format);
@@ -159,6 +179,18 @@ private:
     void applyLoadedDocument(const QString &path, const DocumentIO::LoadedDocument &loaded);
     void insertAnnotationObject(const MediaFormat::Annotation &annotation);
     int nextAnnotationId(int kind) const;
+    void handleContentsChange(int position, int charsRemoved, int charsAdded);
+    QList<RevisionRange> scanRevisionRanges(int *maxId = nullptr) const;
+    void refreshRevisionRanges();
+    void resetTrackedSnapshot();
+    void markInsertion(int position, int length, int revisionId);
+    void insertDeletion(int position, const QString &text, int revisionId);
+    int uniformRevisionType(int position, int length) const;
+    bool revisionRangeAtCursor(RevisionRange *result) const;
+    void refreshRevisionAtCursor();
+    bool applyRevision(const RevisionRange &range, bool accept);
+    bool applyRevisionAtCursor(bool accept);
+    int applyAllRevisions(bool accept);
 
     QTextDocument *m_document = nullptr;
     VideoObject m_videoObject;
@@ -178,6 +210,12 @@ private:
     int m_selectionEnd = 0;
     int m_imageIndex = 1;
     QTimer m_statsTimer;
+    QString m_trackedRawText;
+    QList<RevisionRange> m_revisionRanges;
+    bool m_trackChanges = false;
+    bool m_revisionAtCursor = false;
+    bool m_revisionMutation = false;
+    int m_nextRevisionId = 1;
 
     bool m_bold = false;
     bool m_italic = false;
