@@ -40,7 +40,7 @@ Covered production code.
 - `src/ziputils.cpp`: `ZipUtils::writeArchive`.
 - `src/cli.cpp`: the production `convert` command path.
 
-Last confirmed sync commit: `58e5285` (`Merge semantic comments and footnotes with media support`). If any covered file changes after that commit, rerun this checker and review whether the corpus or invariants need to change. Move the sync commit forward only after confirming that the verification still describes the code at the newer commit.
+Last confirmed sync commit: `df451c2` (`Merge citation fields and equation objects`). If any covered file changes after that commit, rerun this checker and review whether the corpus or invariants need to change. Move the sync commit forward only after confirming that the verification still describes the code at the newer commit.
 
 ## Run
 
