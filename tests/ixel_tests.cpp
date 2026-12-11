@@ -19,6 +19,7 @@
 
 #include "backend.h"
 #include "documentio.h"
+#include "legacydoc.h"
 #include "mailmerge.h"
 #include "mediaformat.h"
 #include "theme.h"
@@ -425,6 +426,46 @@ private slots:
         QTRY_VERIFY(QFileInfo::exists(dir.filePath("merged/merged-001.docx")));
         QTRY_VERIFY(QFileInfo::exists(dir.filePath("merged/merged-002.docx")));
         QTRY_COMPARE(backend.statusMessage(), QString("Mail merge completed"));
+    }
+
+    void legacyDocReadsRealPieceTableText() {
+        const QString path = QFileInfo(QFINDTESTDATA("../tests/fixtures/simple.doc")).absoluteFilePath();
+        QVERIFY(QFileInfo::exists(path));
+        QString text;
+        QString error;
+        QVERIFY2(LegacyDoc::readText(path, &text, &error), qPrintable(error));
+        QVERIFY(text.contains("Legacy title"));
+        QVERIFY(text.contains("Hello legacy document."));
+        QVERIFY(text.contains("café"));
+        QVERIFY(text.contains("Ångström"));
+        QVERIFY(text.contains("“quotes”"));
+        QVERIFY(text.contains(QChar('\n')));
+        QVERIFY(!text.contains(QChar(0xfffd)));
+    }
+
+    void legacyDocRejectsNonCompoundInput() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("not.doc");
+        QVERIFY(write(path, "not a compound document"));
+        QString text;
+        QString error;
+        QVERIFY(!LegacyDoc::readText(path, &text, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void documentReadFallsBackToNativeDocTextWithoutLibreOffice() {
+        const QString path = QFileInfo(QFINDTESTDATA("../tests/fixtures/simple.doc")).absoluteFilePath();
+        QVERIFY(QFileInfo::exists(path));
+        const QByteArray originalPath = qgetenv("PATH");
+        qputenv("PATH", "");
+        DocumentIO::LoadedDocument loaded;
+        QString error;
+        const bool ok = DocumentIO::readDocument(path, &loaded, &error);
+        qputenv("PATH", originalPath);
+        QVERIFY2(ok, qPrintable(error));
+        QVERIFY(loaded.plain);
+        QVERIFY(loaded.plainText.contains("Hello legacy document."));
+        QVERIFY(loaded.plainText.contains("Ångström"));
     }
 
     void docxEmbedsVideoAsMoviePackageData() {

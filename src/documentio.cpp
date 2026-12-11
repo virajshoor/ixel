@@ -1,5 +1,6 @@
 #include "documentio.h"
 
+#include "legacydoc.h"
 #include "mediaformat.h"
 #include "ziputils.h"
 
@@ -988,7 +989,33 @@ bool DocumentIO::readDocument(const QString &path, LoadedDocument *loaded, QStri
     if (suffix == "docx")
         return readDocx(path, loaded, error);
 
-    if (suffix == "doc" || suffix == "rtf" || suffix == "odt") {
+    if (suffix == "doc") {
+        QTemporaryDir temporary;
+        if (!temporary.isValid()) {
+            if (error) *error = QStringLiteral("Could not create a temporary conversion directory.");
+            return false;
+        }
+        QString conversionError;
+        const bool converted = convertWithLibreOffice(path, temporary.path(), "docx", &conversionError);
+        const QString convertedPath = temporary.filePath(QFileInfo(path).completeBaseName() + ".docx");
+        if (converted && QFileInfo::exists(convertedPath))
+            return readDocx(convertedPath, loaded, error);
+
+        QString nativeError;
+        if (LegacyDoc::readText(path, &loaded->plainText, &nativeError)) {
+            loaded->plain = true;
+            loaded->markdown = false;
+            return true;
+        }
+        if (error) {
+            *error = conversionError;
+            if (!nativeError.isEmpty())
+                *error += QStringLiteral(" Native DOC extraction also failed: ") + nativeError;
+        }
+        return false;
+    }
+
+    if (suffix == "rtf" || suffix == "odt") {
         QTemporaryDir temporary;
         if (!temporary.isValid()) {
             if (error) *error = QStringLiteral("Could not create a temporary conversion directory.");
