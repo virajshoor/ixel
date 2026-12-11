@@ -124,6 +124,8 @@ public:
 
     Q_INVOKABLE bool insertImage(const QString &path);
     Q_INVOKABLE bool insertVideo(const QString &path);
+    Q_INVOKABLE bool insertCitation(const QString &author, const QString &title, const QString &year, const QString &key = {});
+    Q_INVOKABLE bool insertEquation(const QString &equation);
     Q_INVOKABLE bool clipboardHasMedia() const;
     Q_INVOKABLE bool pasteClipboard();
     Q_INVOKABLE void clearStatus();

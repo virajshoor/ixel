@@ -46,6 +46,7 @@ bool loadIntoDocument(const QString &path, QTextDocument *document, QString *err
         document->setMarkdown(loaded.plainText);
     else
         document->setHtml(loaded.html);
+    DocumentIO::materializeAnnotations(document, loaded.annotations);
     return true;
 }
 

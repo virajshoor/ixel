@@ -23,6 +23,43 @@
 #include <QDateTime>
 #include <QLocale>
 
+namespace {
+
+QString keyFragment(const QString &text) {
+    QString fragment;
+    for (const QChar c : text)
+        if (c.isLetterOrNumber())
+            fragment += c.toLower();
+    return fragment;
+}
+
+QString cleanCitationKey(const QString &key) {
+    QString clean;
+    bool dashed = false;
+    for (const QChar c : key.trimmed()) {
+        if (c.isLetterOrNumber() || c == '_' || c == '-' || c == ':') {
+            clean += c.isLetter() ? c.toLower() : c;
+            dashed = false;
+        } else if (c.isSpace() && !clean.isEmpty() && !dashed) {
+            clean += '-';
+            dashed = true;
+        }
+    }
+    while (clean.endsWith('-') || clean.endsWith(':'))
+        clean.chop(1);
+    return clean;
+}
+
+QString generatedCitationKey(const QString &author, const QString &title, const QString &year) {
+    const QStringList names = author.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+    QString key = keyFragment(names.isEmpty() ? QString() : names.constLast()) + keyFragment(year);
+    if (key.isEmpty())
+        key = keyFragment(title.section(QRegularExpression(QStringLiteral("\\s+")), 0, 0));
+    return key.isEmpty() ? QStringLiteral("source") : key;
+}
+
+} // namespace
+
 Backend::Backend(QObject *parent) : QObject(parent) {
     m_document = new QTextDocument(this);
     m_document->setUndoRedoEnabled(true);
@@ -132,6 +169,7 @@ void Backend::applyLoadedDocument(const QString &path, const DocumentIO::LoadedD
         m_document->setMarkdown(loaded.plainText);
     else
         m_document->setHtml(loaded.html);
+    DocumentIO::materializeAnnotations(m_document, loaded.annotations);
     m_document->clearUndoRedoStacks();
     m_document->setModified(false);
     m_contentRevision = 0;
@@ -795,6 +833,56 @@ bool Backend::insertVideo(const QString &pathOrUrl) {
     cursor.setPosition(qBound(0, m_cursorPosition, m_document->characterCount() - 1));
     cursor.insertText(QString(QChar(MediaFormat::ObjectReplacement)), format);
     setStatus(tr("Video inserted"));
+    return true;
+}
+
+bool Backend::insertCitation(const QString &author, const QString &title, const QString &year, const QString &key) {
+    const QString cleanAuthor = author.trimmed();
+    const QString cleanTitle = title.trimmed();
+    const QString cleanYear = year.trimmed();
+    if (cleanAuthor.isEmpty() || cleanTitle.isEmpty() || cleanYear.isEmpty()) {
+        setStatus(tr("A citation needs an author, title, and year"), true);
+        return false;
+    }
+
+    DocumentIO::SemanticAnnotation citation;
+    citation.kind = MediaFormat::CitationAnnotation;
+    citation.author = cleanAuthor;
+    citation.title = cleanTitle;
+    citation.date = cleanYear;
+    citation.key = cleanCitationKey(key);
+    if (citation.key.isEmpty())
+        citation.key = generatedCitationKey(cleanAuthor, cleanTitle, cleanYear);
+    citation.text = QStringLiteral("(%1, %2)").arg(cleanAuthor, cleanYear);
+
+    QTextCursor cursor = selectionCursor();
+    cursor.insertText(QString(QChar(MediaFormat::ObjectReplacement)), DocumentIO::annotationFormat(citation));
+    m_cursorPosition = cursor.position();
+    m_selectionStart = m_cursorPosition;
+    m_selectionEnd = m_cursorPosition;
+    emit cursorSelectionRequested(m_cursorPosition, m_cursorPosition);
+    setStatus(tr("Citation inserted"));
+    return true;
+}
+
+bool Backend::insertEquation(const QString &equation) {
+    const QString cleanEquation = equation.trimmed();
+    if (cleanEquation.isEmpty()) {
+        setStatus(tr("Enter an equation to insert"), true);
+        return false;
+    }
+
+    DocumentIO::SemanticAnnotation annotation;
+    annotation.kind = MediaFormat::EquationAnnotation;
+    annotation.text = cleanEquation;
+
+    QTextCursor cursor = selectionCursor();
+    cursor.insertText(QString(QChar(MediaFormat::ObjectReplacement)), DocumentIO::annotationFormat(annotation));
+    m_cursorPosition = cursor.position();
+    m_selectionStart = m_cursorPosition;
+    m_selectionEnd = m_cursorPosition;
+    emit cursorSelectionRequested(m_cursorPosition, m_cursorPosition);
+    setStatus(tr("Equation inserted"));
     return true;
 }
 
