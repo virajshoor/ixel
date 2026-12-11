@@ -40,6 +40,23 @@ def list_block(kind, text, *, align='', indent=0, pagebreak=False, spacing=''):
     item = paragraph('li', text, align=align, indent=indent, pagebreak=pagebreak, spacing=spacing)
     return ('<ol>' if kind.startswith('number') else '<ul>') + item + ('</ol>' if kind.startswith('number') else '</ul>')
 
+def write_semantic_seed(directory):
+    document_xml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body><w:p><w:r><w:t>Evidence </w:t></w:r><w:del w:id="41" w:author="Åsa" w:date="2024-02-03T04:05:06Z"><w:r><w:delText xml:space="preserve">removed &amp; old</w:delText></w:r></w:del><w:ins w:id="42" w:author="Åsa" w:date="2024-02-03T04:06:07Z"><w:r><w:t xml:space="preserve">added &lt;new&gt;</w:t></w:r></w:ins><w:sdt><w:sdtPr><w:id w:val="100001"/><w:citation/></w:sdtPr><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> CITATION key-42 \\l 1033 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(Åsa &amp; "Borg", 2024)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt><m:oMath><m:r><m:t xml:space="preserve">α² + β² = γ² &amp; x &lt; 3</m:t></m:r></m:oMath></w:p><w:sectPr/></w:body></w:document>'''
+    sources_xml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<b:Sources SelectedStyle="\\APA.XSL" StyleName="APA" xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography" xmlns="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"><b:Source><b:Tag>key-42</b:Tag><b:SourceType>Book</b:SourceType><b:Author><b:Author><b:NameList><b:Person><b:Last>"Borg"</b:Last><b:First>Åsa &amp;</b:First></b:Person></b:NameList></b:Author></b:Author><b:Title>Unicode &lt;Science&gt; &amp; "π"</b:Title><b:Year>2024</b:Year><b:RefOrder>1</b:RefOrder><b:LCID>0</b:LCID></b:Source></b:Sources>'''
+    seed = directory / 'semantic-seed.docx'
+    with zipfile.ZipFile(seed, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('word/document.xml', document_xml)
+        archive.writestr('word/_rels/document.xml.rels', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/></Relationships>''')
+        archive.writestr('customXml/item1.xml', sources_xml)
+        archive.writestr('customXml/itemProps1.xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<ds:datastoreItem ds:itemID="{6C3C8F83-6B69-4C93-8D8B-88E5D5C31801}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"/></ds:schemaRefs></ds:datastoreItem>''')
+        archive.writestr('customXml/_rels/item1.xml.rels', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps1.xml"/></Relationships>''')
+    return seed
+
 def generated_corpus(directory):
     blocks = []
     payload = escape('A&B <angle> "quote" uppercase æøå 0123456789')
@@ -127,7 +144,15 @@ def child_text(element, name):
     child = element.find(f'{W}{name}')
     return child.attrib.get(f'{W}val') if child is not None else None
 
-def check_package(path):
+def relationship_base(name):
+    if name == '_rels/.rels':
+        return ''
+    if '/_rels/' not in name or not name.endswith('.rels'):
+        return None
+    parent, filename = name.split('/_rels/', 1)
+    return parent
+
+def check_package(path, *, semantic=False):
     assertions = []
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
@@ -161,21 +186,31 @@ def check_package(path):
                 extension = name.rsplit('.', 1)[-1].lower()
                 assert extension in defaults, f'no default content type for media extension {extension}'
 
-        document_rels = roots['word/_rels/document.xml.rels']
-        rel_ids = []
-        rel_targets = {}
-        for rel in document_rels:
-            rid = rel.attrib.get('Id', '')
-            assert rid, 'relationship without Id'
-            assert rid not in rel_ids, f'duplicate relationship Id {rid}'
-            rel_ids.append(rid)
-            target = rel.attrib.get('Target', '')
-            assert target, f'relationship {rid} has no target'
-            rel_targets[rid] = target
-            if rel.attrib.get('TargetMode') != 'External':
-                resolved = posixpath.normpath(posixpath.join('word', target))
-                assert not resolved.startswith('../'), f'relationship {rid} escapes package: {target}'
-                assert resolved in name_set, f'relationship {rid} target missing: {target}'
+        document_rel_ids = []
+        relationship_parts = 0
+        for relationships_name in sorted(name for name in names if name.endswith('.rels')):
+            base = relationship_base(relationships_name)
+            assert base is not None, f'unrecognized relationships part {relationships_name}'
+            if relationships_name != '_rels/.rels':
+                parent, filename = relationships_name.split('/_rels/', 1)
+                source_part = parent + '/' + filename[:-len('.rels')]
+                assert source_part in name_set, f'{relationships_name} has no source part {source_part}'
+            rel_ids = []
+            for rel in roots[relationships_name]:
+                rid = rel.attrib.get('Id', '')
+                assert rid, f'{relationships_name} has a relationship without Id'
+                assert rid not in rel_ids, f'duplicate relationship Id {rid} in {relationships_name}'
+                rel_ids.append(rid)
+                target = rel.attrib.get('Target', '')
+                assert target, f'relationship {rid} has no target'
+                if rel.attrib.get('TargetMode') != 'External':
+                    resolved = posixpath.normpath(target.lstrip('/') if target.startswith('/') else posixpath.join(base, target))
+                    assert not resolved.startswith('../'), f'relationship {rid} escapes package: {target}'
+                    assert resolved in name_set, f'relationship {rid} target missing: {target}'
+            if relationships_name == 'word/_rels/document.xml.rels':
+                document_rel_ids = rel_ids
+            relationship_parts += 1
+        assertions.append(f'{relationship_parts} relationship parts have unique IDs and resolvable internal targets')
 
         document = roots['word/document.xml']
         used_relationships = set()
@@ -183,7 +218,7 @@ def check_package(path):
             for attribute, value in element.attrib.items():
                 if attribute.startswith(R):
                     used_relationships.add(value)
-        unknown = used_relationships - set(rel_ids)
+        unknown = used_relationships - set(document_rel_ids)
         assert not unknown, f'document references unknown relationship IDs: {sorted(unknown)}'
 
         numbering_used = []
@@ -228,6 +263,20 @@ def check_package(path):
             'lists': '<w:numPr>' in xml,
             'escaped_text': 'A&amp;B' in xml and '&lt;angle&gt;' in xml,
         }
+        if semantic:
+            assert 'customXml/itemProps1.xml' in overrides, 'citation custom XML properties part has no content type override'
+            sources = archive.read('customXml/item1.xml').decode('utf-8') if 'customXml/item1.xml' in name_set else ''
+            relationships = archive.read('word/_rels/document.xml.rels').decode('utf-8')
+            coverage = {
+                'equations': '<m:oMath>' in xml and 'α² + β² = γ² &amp; x &lt; 3' in xml,
+                'citation_fields': '<w:citation/>' in xml and ' CITATION key-42 \\l 1033 ' in xml,
+                'bibliography_sources': '<b:Tag>key-42</b:Tag>' in sources and '<b:Year>2024</b:Year>' in sources,
+                'customXml_relationships': 'relationships/customXml' in relationships and 'customXml/itemProps1.xml' in overrides,
+                'semantic_unicode_escaping': 'Åsa' in xml and '&quot;Borg&quot;' in xml,
+                'tracked_insertions': '<w:ins ' in xml and '<w:t xml:space="preserve">added &lt;new&gt;</w:t>' in xml,
+                'tracked_deletions': '<w:del ' in xml and '<w:delText xml:space="preserve">removed &amp; old</w:delText>' in xml,
+                'revision_metadata': '<w:ins w:id="42"' in xml and '<w:del w:id="41"' in xml and 'w:author=' in xml and 'w:date=' in xml,
+            }
         missing_coverage = sorted(name for name, present in coverage.items() if not present)
         assert not missing_coverage, f'corpus did not exercise required writer paths: {missing_coverage}'
         assertions.extend(f'covered {name}' for name, present in coverage.items() if present)
@@ -258,6 +307,19 @@ def main():
         result = json.loads(completed.stdout)
         assert result.get('ok') is True, result
         assertions = check_package(output)
+
+        semantic_source = write_semantic_seed(work)
+        semantic_output = work / 'semantic-roundtrip.docx'
+        semantic_command = [str(binary), 'convert', str(semantic_source), str(semantic_output), '--json']
+        semantic_completed = subprocess.run(semantic_command, cwd=root, text=True, capture_output=True)
+        (work / 'semantic-convert.stdout').write_text(semantic_completed.stdout, encoding='utf-8')
+        (work / 'semantic-convert.stderr').write_text(semantic_completed.stderr, encoding='utf-8')
+        assert semantic_completed.returncode == 0, semantic_completed.stderr or semantic_completed.stdout
+        semantic_result = json.loads(semantic_completed.stdout)
+        assert semantic_result.get('ok') is True, semantic_result
+        assertions.extend('semantic round trip: ' + assertion for assertion in check_package(semantic_output, semantic=True))
+        counts['semantic_round_trips'] = 1
+        report_semantic = {'input': str(semantic_source), 'output': str(semantic_output)}
     except Exception as exc:
         if args.expect_fail:
             print(f'expected failure observed: {exc}')
@@ -274,6 +336,7 @@ def main():
         'evidence': str(work),
         'input': str(source),
         'output': str(output),
+        'semantic_roundtrip': report_semantic,
         'exhaustive_bounds': counts,
         'assertions': assertions,
     }

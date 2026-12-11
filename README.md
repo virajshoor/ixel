@@ -39,10 +39,14 @@ LibreOffice is powerful but visually dated, and Microsoft Word does not run nati
 - Hyperlink insertion and removal
 - Find, replace, and replace-all
 - CSV-driven mail merge with `{{field}}` template placeholders
+- Semantic comments with anchored ranges and footnote references
+- Basic citation fields with bibliography source metadata
+- Linear equation objects stored as OOXML math
+- Basic tracked insertions and deletions with accept/reject controls and DOCX round-trip metadata
 - Page breaks
 - Date and date-time insertion
 - Embedded images pasted or inserted into the document
-- Embedded video objects in the editor, painted as PDF placeholders and preserved as text markers in DOCX
+- Embedded video objects in the editor, written into DOCX as movie package data with poster images and painted as static PDF placeholders
 - Word, character, character-without-spaces, and paragraph counts
 - Keyboard shortcut help
 - RTL-aware layout, Omarchy theme colors, and English/Danish translation catalogs
@@ -56,9 +60,10 @@ LibreOffice is powerful but visually dated, and Microsoft Word does not run nati
 | `.html` | Yes | Yes | Standalone HTML output embeds raster images |
 | `.md` | Yes | Yes | Markdown text conversion |
 | `.txt` | Yes | Yes | Plain text |
-| `.doc`, `.rtf`, `.odt` | Yes | No | Read through optional headless LibreOffice conversion |
+| `.doc` | Yes | No | Native plain-text extraction fallback; formatted conversion can use optional headless LibreOffice |
+| `.rtf`, `.odt` | Yes | No | Read through optional headless LibreOffice conversion |
 
-The DOCX writer covers formatted runs, headings, alignment, indentation, spacing, page breaks, nested numbering, tables, hyperlinks, images, core metadata, package relationships, and content types. The formal checker proves a bounded structural package invariant; it does not claim pixel-perfect Microsoft Word layout compatibility.
+The DOCX writer covers formatted runs, headings, alignment, indentation, spacing, page breaks, nested numbering, tables, hyperlinks, images, comments, footnotes, basic citations, linear equations, tracked insertions/deletions, embedded-movie package data, core metadata, package relationships, and content types. The formal checker proves a bounded structural package invariant; it does not claim pixel-perfect Microsoft Word layout compatibility.
 
 ## Build and run
 
@@ -154,10 +159,11 @@ IXEL_RECORD_MP4=/tmp/ixel.mp4 IXEL_RECORD_MS=5000 IXEL_RECORD_FPS=30 \
 Ixel implements a practical Word-core editing surface, not every Microsoft Word feature.
 
 - x86_64 is compile- and unit-test-validated in GitHub Actions; local GUI/runtime validation was performed on ARM64.
-- Legacy `.doc` conversion depends on headless LibreOffice.
-- Embedded videos are editor previews/placeholders, not playable media inside exported DOCX/PDF.
-- Advanced Word features such as macros, comments, tracked changes, equations, citations, footnotes, and exact Word layout fidelity remain absent or limited.
-- The DOCX checker proves bounded structural package integrity, not pixel-perfect Microsoft Word compatibility.
+- Legacy `.doc` support is plain-text extraction when LibreOffice is unavailable. Formatted binary `.doc` conversion still depends on headless LibreOffice, and `.doc` writing is unsupported.
+- Embedded videos are static editor previews. DOCX output contains real movie package data and a poster image, but playback depends on the receiving application; exported PDFs remain static.
+- Comments, footnotes, citations, equations, and tracked changes are basic implementations rather than Word's full review and reference systems. Tracked changes cover insertions and deletions, not formatting changes or moves; equations are linear text objects rather than a full mathematical structure editor; citations use simple source metadata; comments do not yet support threaded replies or resolution.
+- Macros, endnotes, exact Word layout fidelity, and many advanced Word features remain absent or limited.
+- The DOCX checker proves bounded structural package integrity and represented semantic round trips, not pixel-perfect Microsoft Word compatibility.
 - Complex documents may round-trip with simplified formatting.
 
 ## Project layout
