@@ -151,10 +151,11 @@ IXEL_RECORD_MP4=/tmp/ixel.mp4 IXEL_RECORD_MS=5000 IXEL_RECORD_FPS=30 \
 
 Ixel implements a practical Word-core editing surface, not every Microsoft Word feature.
 
-- x86_64 is expected to be portable Qt/C++, but only ARM64 has been built and validated in the current development environment.
-- Legacy `.doc` support depends on an installed LibreOffice for conversion.
-- Videos are document objects in the editor, but exported DOCX/PDF output does not preserve them as playable embedded media.
-- Macros, mail merge, equations, citations, comments, tracked changes, footnotes/endnotes, advanced style inheritance, multi-column layouts, charts, shapes, OLE objects, and exact Word layout fidelity are not implemented.
+- Only ARM64 was built and validated in the current development environment; x86 is portable in principle but untested.
+- Legacy `.doc` conversion depends on headless LibreOffice.
+- Embedded videos are editor previews/placeholders, not playable media inside exported DOCX/PDF.
+- Advanced Word features such as macros, comments, tracked changes, equations, citations, mail merge, footnotes, and exact Word layout fidelity remain absent or limited.
+- The DOCX checker proves bounded structural package integrity, not pixel-perfect Microsoft Word compatibility.
 - Complex documents may round-trip with simplified formatting.
 
 ## Project layout
