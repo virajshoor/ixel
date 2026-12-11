@@ -1,18 +1,22 @@
 #include "documentio.h"
 
 #include "legacydoc.h"
+#include "annotationdata.h"
 #include "mediaformat.h"
 #include "ziputils.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QBuffer>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDomDocument>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
 #include <QHash>
+#include <QSet>
 #include <QImage>
+#include <QMap>
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPdfWriter>
@@ -147,6 +151,10 @@ int inferredHeadingLevel(const QTextBlock &block) {
 struct DocxWriteContext {
     QHash<QString, QByteArray> files;
     QString relationships;
+    QList<MediaFormat::Annotation> comments;
+    QList<MediaFormat::Annotation> footnotes;
+    QSet<int> commentIds;
+    QSet<int> footnoteIds;
     int imageIndex = 1;
     int videoIndex = 1;
     int relationshipIndex = 10;
@@ -303,6 +311,16 @@ QString textRun(const QTextCharFormat &format, const QString &text) {
     return "<w:r>" + properties + runContent + "</w:r>";
 }
 
+QString commentReferenceXml(int id) {
+    const QString number = QString::number(id);
+    return "<w:commentRangeEnd w:id=\"" + number + "\"/>"
+           "<w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:commentReference w:id=\"" + number + "\"/></w:r>";
+}
+
+QString footnoteReferenceXml(int id) {
+    return "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"" + QString::number(id) + "\"/></w:r>";
+}
+
 QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const QTextBlock &block) {
     const QTextBlockFormat blockFormat = block.blockFormat();
     QString paragraphProperties;
@@ -333,12 +351,76 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
     if (blockFormat.pageBreakPolicy() & QTextFormat::PageBreak_AlwaysBefore)
         paragraphProperties += "<w:pageBreakBefore/>";
 
+    QMap<int, QStringList> annotationEvents;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment fragment = it.fragment();
+        if (!fragment.isValid() || fragment.charFormat().objectType() != MediaFormat::AnnotationObjectType)
+            continue;
+        const MediaFormat::Annotation annotation = MediaFormat::annotationFromFormat(fragment.charFormat());
+        const int objectPosition = fragment.position();
+        if (annotation.kind == MediaFormat::CommentAnnotation && annotation.id >= 0) {
+            if (!context->commentIds.contains(annotation.id)) {
+                context->commentIds.insert(annotation.id);
+                context->comments.append(annotation);
+            }
+            const QString rangeStart = "<w:commentRangeStart w:id=\"" + QString::number(annotation.id) + "\"/>";
+            int anchorStart = objectPosition;
+            const int relativeObject = objectPosition - block.position();
+            const int relativeStart = relativeObject - annotation.key.size();
+            if (!annotation.key.isEmpty() && relativeStart >= 0
+                && block.text().mid(relativeStart, annotation.key.size()) == annotation.key)
+                anchorStart = objectPosition - annotation.key.size();
+            if (anchorStart < objectPosition) {
+                annotationEvents[anchorStart] << rangeStart;
+                annotationEvents[objectPosition] << commentReferenceXml(annotation.id);
+            } else {
+                annotationEvents[objectPosition] << rangeStart + commentReferenceXml(annotation.id);
+            }
+        } else if (annotation.kind == MediaFormat::FootnoteAnnotation && annotation.id > 0) {
+            if (!context->footnoteIds.contains(annotation.id)) {
+                context->footnoteIds.insert(annotation.id);
+                context->footnotes.append(annotation);
+            }
+            annotationEvents[objectPosition] << footnoteReferenceXml(annotation.id);
+        }
+    }
+
     QString runs;
+    QSet<int> emittedEvents;
+    auto emitEventsAt = [&](int position) {
+        if (emittedEvents.contains(position) || !annotationEvents.contains(position))
+            return;
+        emittedEvents.insert(position);
+        for (const QString &xml : annotationEvents.value(position))
+            runs += xml;
+    };
+    auto appendTextRun = [&](const QTextCharFormat &format, const QString &text) {
+        QString run = textRun(format, text);
+        if (!run.isEmpty() && format.isAnchor() && !format.anchorHref().isEmpty()) {
+            const QString relationship = "rId" + QString::number(context->relationshipIndex++);
+            context->relationships += "<Relationship Id=\"" + relationship + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"" + xmlEscape(format.anchorHref()) + "\" TargetMode=\"External\"/>";
+            run = "<w:hyperlink r:id=\"" + relationship + "\">" + run + "</w:hyperlink>";
+        }
+        runs += run;
+    };
+
+    const QList<int> eventPositions = annotationEvents.keys();
     for (auto it = block.begin(); !it.atEnd(); ++it) {
         const QTextFragment fragment = it.fragment();
         if (!fragment.isValid())
             continue;
         const QTextCharFormat format = fragment.charFormat();
+        const int fragmentStart = fragment.position();
+        const int fragmentEnd = fragmentStart + fragment.length();
+        emitEventsAt(fragmentStart);
+        if (format.objectType() == MediaFormat::AnnotationObjectType) {
+            const MediaFormat::Annotation annotation = MediaFormat::annotationFromFormat(format);
+            const bool serializedReference = (annotation.kind == MediaFormat::CommentAnnotation && annotation.id >= 0)
+                || (annotation.kind == MediaFormat::FootnoteAnnotation && annotation.id > 0);
+            if (!serializedReference)
+                runs += textRun(format, annotation.text.isEmpty() ? QStringLiteral("note") : annotation.text);
+            continue;
+        }
         if (format.isImageFormat()) {
             runs += imageRun(context, document, format.toImageFormat());
             continue;
@@ -354,14 +436,21 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
             runs += textRun(format, QStringLiteral("[%1]").arg(title));
             continue;
         }
-        QString run = textRun(format, fragment.text());
-        if (!run.isEmpty() && format.isAnchor() && !format.anchorHref().isEmpty()) {
-            const QString relationship = "rId" + QString::number(context->relationshipIndex++);
-            context->relationships += "<Relationship Id=\"" + relationship + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"" + xmlEscape(format.anchorHref()) + "\" TargetMode=\"External\"/>";
-            run = "<w:hyperlink r:id=\"" + relationship + "\">" + run + "</w:hyperlink>";
+
+        int current = fragmentStart;
+        for (const int position : eventPositions) {
+            if (emittedEvents.contains(position) || position <= current)
+                continue;
+            if (position >= fragmentEnd)
+                break;
+            appendTextRun(format, fragment.text().mid(current - fragmentStart, position - current));
+            current = position;
+            emitEventsAt(position);
         }
-        runs += run;
+        appendTextRun(format, fragment.text().mid(current - fragmentStart));
     }
+    for (const int position : eventPositions)
+        emitEventsAt(position);
 
     return "<w:p>" + (paragraphProperties.isEmpty() ? QString() : "<w:pPr>" + paragraphProperties + "</w:pPr>") + runs + "</w:p>";
 }
@@ -415,7 +504,46 @@ QString stylesXml() {
   <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="360" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="48"/><w:szCs w:val="48"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="280" w:after="100"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/><w:szCs w:val="36"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="220" w:after="80"/><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/><w:sz w:val="29"/><w:szCs w:val="29"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="CommentText"><w:name w:val="comment text"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>
+  <w:style w:type="character" w:styleId="CommentReference"><w:name w:val="comment reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>
+  <w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
 </w:styles>)XML";
+}
+
+QString commentInitials(const QString &author) {
+    QString initials;
+    for (const QString &part : author.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts))
+        initials += part.left(1).toUpper();
+    return initials.left(4);
+}
+
+QString commentsXml(const QList<MediaFormat::Annotation> &comments) {
+    QString xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">";
+    for (const MediaFormat::Annotation &comment : comments) {
+        xml += "<w:comment w:id=\"" + QString::number(comment.id) + "\" w:author=\"" + xmlEscape(comment.author)
+            + "\" w:initials=\"" + xmlEscape(commentInitials(comment.author)) + "\"";
+        if (!comment.date.isEmpty())
+            xml += " w:date=\"" + xmlEscape(comment.date) + "\"";
+        xml += "><w:p><w:pPr><w:pStyle w:val=\"CommentText\"/></w:pPr>"
+            "<w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:annotationRef/></w:r>"
+            + textRun(QTextCharFormat(), comment.text) + "</w:p></w:comment>";
+    }
+    return xml + "</w:comments>";
+}
+
+QString footnotesXml(const QList<MediaFormat::Annotation> &footnotes) {
+    QString xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<w:footnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+        "<w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>"
+        "<w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>";
+    for (const MediaFormat::Annotation &footnote : footnotes) {
+        xml += "<w:footnote w:id=\"" + QString::number(footnote.id) + "\"><w:p><w:pPr><w:pStyle w:val=\"FootnoteText\"/></w:pPr>"
+            "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteRef/></w:r>"
+            + textRun(QTextCharFormat(), footnote.text) + "</w:p></w:footnote>";
+    }
+    return xml + "</w:footnotes>";
 }
 
 QString numberingXml() {
@@ -550,9 +678,37 @@ QString readRun(const QDomElement &run, const QHash<QString, QString> &imageReso
     return prefix + content + suffix;
 }
 
+void appendPlainText(const QDomNode &node, QString *text) {
+    for (QDomNode child = node.firstChild(); !child.isNull(); child = child.nextSibling()) {
+        if (!child.isElement())
+            continue;
+        const QDomElement element = child.toElement();
+        if (element.localName() == "t")
+            *text += element.text();
+        else if (element.localName() == "br" || element.localName() == "cr")
+            *text += '\n';
+        else
+            appendPlainText(element, text);
+    }
+}
+
+QString plainText(const QDomElement &element) {
+    QString text;
+    appendPlainText(element, &text);
+    return text;
+}
+
+int referenceId(const QDomElement &run, const QString &name) {
+    for (QDomElement child = run.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
+        if (child.localName() == name)
+            return child.attribute("w:id", child.attribute("id")).toInt();
+    return -1;
+}
+
 QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString> &imageResources, const QHash<QString, QSize> &imageSizes,
                       const QHash<QString, QString> &relationshipTargets, const QHash<QString, bool> &orderedByNumLevel,
-                      const QHash<QString, QChar> &movieMarkers, bool *listItem, bool *orderedList, int *listLevel) {
+                      const QHash<QString, QChar> &movieMarkers, const QHash<int, MediaFormat::Annotation> &comments,
+                      const QHash<int, MediaFormat::Annotation> &footnotes, bool *listItem, bool *orderedList, int *listLevel) {
     *listItem = false;
     *orderedList = false;
     *listLevel = 0;
@@ -564,6 +720,8 @@ QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString
     double marginAfter = 0;
     QString alignment;
     QString content;
+    QHash<int, bool> activeCommentRanges;
+    QHash<int, QString> commentAnchors;
 
     for (QDomElement child = paragraph.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
         if (child.localName() == "pPr") {
@@ -607,13 +765,42 @@ QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString
                         blockIndent = qBound(1, qRound(left / 360.0), 8);
                 }
             }
+        } else if (child.localName() == "commentRangeStart") {
+            const int id = child.attribute("w:id", child.attribute("id")).toInt();
+            activeCommentRanges.insert(id, true);
+            commentAnchors[id].clear();
+        } else if (child.localName() == "commentRangeEnd") {
+            const int id = child.attribute("w:id", child.attribute("id")).toInt();
+            activeCommentRanges.insert(id, false);
         } else if (child.localName() == "r") {
+            const int commentId = referenceId(child, QStringLiteral("commentReference"));
+            if (commentId >= 0 && comments.contains(commentId)) {
+                MediaFormat::Annotation annotation = comments.value(commentId);
+                annotation.key = commentAnchors.value(commentId);
+                content += MediaFormat::annotationMarker(annotation);
+                continue;
+            }
+            const int footnoteId = referenceId(child, QStringLiteral("footnoteReference"));
+            if (footnoteId > 0 && footnotes.contains(footnoteId)) {
+                content += MediaFormat::annotationMarker(footnotes.value(footnoteId));
+                continue;
+            }
+            const QString runText = plainText(child);
+            for (auto range = activeCommentRanges.begin(); range != activeCommentRanges.end(); ++range)
+                if (range.value())
+                    commentAnchors[range.key()] += runText;
             content += readRun(child, imageResources, imageSizes, movieMarkers);
         } else if (child.localName() == "hyperlink") {
             QString linked;
-            for (QDomElement run = child.firstChildElement(); !run.isNull(); run = run.nextSiblingElement())
-                if (run.localName() == "r")
-                    linked += readRun(run, imageResources, imageSizes, movieMarkers);
+            for (QDomElement run = child.firstChildElement(); !run.isNull(); run = run.nextSiblingElement()) {
+                if (run.localName() != "r")
+                    continue;
+                const QString runText = plainText(run);
+                for (auto range = activeCommentRanges.begin(); range != activeCommentRanges.end(); ++range)
+                    if (range.value())
+                        commentAnchors[range.key()] += runText;
+                linked += readRun(run, imageResources, imageSizes, movieMarkers);
+            }
             const QString target = relationshipTargets.value(child.attribute("r:id", child.attribute("id")));
             content += target.isEmpty() ? linked : "<a href=\"" + target + "\">" + linked + "</a>";
         }
@@ -686,6 +873,28 @@ QString cacheEmbeddedVideo(const QByteArray &bytes, const QString &extension) {
     if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size())
         return {};
     return path;
+}
+
+QHash<int, MediaFormat::Annotation> readAnnotations(const QByteArray &bytes, int kind, const QString &elementName) {
+    QHash<int, MediaFormat::Annotation> annotations;
+    QDomDocument xml;
+    if (bytes.isEmpty() || !xml.setContent(bytes, QDomDocument::ParseOption::UseNamespaceProcessing))
+        return annotations;
+    for (QDomElement child = xml.documentElement().firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
+        const QString type = child.attribute("w:type", child.attribute("type"));
+        if (child.localName() != elementName || type == "separator" || type == "continuationSeparator" || type == "continuationNotice")
+            continue;
+        MediaFormat::Annotation annotation;
+        annotation.kind = kind;
+        annotation.id = child.attribute("w:id", child.attribute("id")).toInt();
+        if (annotation.id < 0 || (kind == MediaFormat::FootnoteAnnotation && annotation.id == 0))
+            continue;
+        annotation.text = plainText(child);
+        annotation.author = child.attribute("w:author", child.attribute("author"));
+        annotation.date = child.attribute("w:date", child.attribute("date"));
+        annotations.insert(annotation.id, annotation);
+    }
+    return annotations;
 }
 
 bool convertWithLibreOffice(const QString &input, const QString &outputDirectory, const QString &format, QString *error) {
@@ -764,6 +973,11 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
         movieMarkers.insert(it.key(), video.marker);
     }
 
+    const QHash<int, MediaFormat::Annotation> comments = readAnnotations(
+        archive.entries.value("word/comments.xml"), MediaFormat::CommentAnnotation, QStringLiteral("comment"));
+    const QHash<int, MediaFormat::Annotation> footnotes = readAnnotations(
+        archive.entries.value("word/footnotes.xml"), MediaFormat::FootnoteAnnotation, QStringLiteral("footnote"));
+
     QHash<QString, QString> imageResources;
     QHash<QString, QSize> imageSizes;
     int imageIndex = 1;
@@ -829,7 +1043,8 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
     for (QDomElement child = body.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
         if (child.localName() == "p") {
             HtmlBodyItem item;
-            item.html = readParagraph(child, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, &item.listItem, &item.ordered, &item.level);
+            item.html = readParagraph(child, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, comments, footnotes,
+                                      &item.listItem, &item.ordered, &item.level);
             items.append(item);
         } else if (child.localName() == "tbl") {
             QString tableHtml = "<table border=\"0\" cellspacing=\"0\" cellpadding=\"8\">";
@@ -845,7 +1060,8 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
                         if (paragraph.localName() == "p") {
                             bool listItem = false, ordered = false;
                             int listLevel = 0;
-                            tableHtml += readParagraph(paragraph, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, &listItem, &ordered, &listLevel);
+                            tableHtml += readParagraph(paragraph, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, comments, footnotes,
+                                                       &listItem, &ordered, &listLevel);
                         }
                     }
                     tableHtml += "</td>";
@@ -946,6 +1162,10 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
     context.files.insert("word/styles.xml", stylesXml().toUtf8());
     if (context.usesNumbering)
         context.files.insert("word/numbering.xml", numberingXml().toUtf8());
+    if (!context.comments.isEmpty())
+        context.files.insert("word/comments.xml", commentsXml(context.comments).toUtf8());
+    if (!context.footnotes.isEmpty())
+        context.files.insert("word/footnotes.xml", footnotesXml(context.footnotes).toUtf8());
 
     QString overrides =
         "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
@@ -962,6 +1182,10 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         "<Override PartName=\"/docProps/app.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\"/>";
     if (context.usesNumbering)
         overrides += "<Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>";
+    if (!context.comments.isEmpty())
+        overrides += "<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>";
+    if (!context.footnotes.isEmpty())
+        overrides += "<Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>";
     context.files.insert("[Content_Types].xml", ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" + overrides + "</Types>").toUtf8());
 
     context.files.insert("_rels/.rels", R"XML(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -970,6 +1194,10 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
     QString documentRelationships = "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>";
     if (context.usesNumbering)
         documentRelationships += "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>";
+    if (!context.comments.isEmpty())
+        documentRelationships += "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"comments.xml\"/>";
+    if (!context.footnotes.isEmpty())
+        documentRelationships += "<Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes\" Target=\"footnotes.xml\"/>";
     documentRelationships += context.relationships;
     context.files.insert("word/_rels/document.xml.rels", ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" + documentRelationships + "</Relationships>").toUtf8());
 

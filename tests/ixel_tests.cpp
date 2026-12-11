@@ -1,3 +1,4 @@
+#include <QDateTime>
 #include <QDir>
 #include <QDomDocument>
 #include <QFile>
@@ -17,6 +18,8 @@
 #include <QTextTable>
 #include <QtTest>
 
+#include "annotationdata.h"
+#include "annotationobject.h"
 #include "backend.h"
 #include "documentio.h"
 #include "legacydoc.h"
@@ -63,6 +66,21 @@ QString fakeHyprctl(const QString &directory) {
 QJsonObject readCatalog(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+QList<MediaFormat::Annotation> annotationsInDocument(QTextDocument *document, int kind = 0) {
+    QList<MediaFormat::Annotation> annotations;
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid() || fragment.charFormat().objectType() != MediaFormat::AnnotationObjectType)
+                continue;
+            const MediaFormat::Annotation annotation = MediaFormat::annotationFromFormat(fragment.charFormat());
+            if (!kind || annotation.kind == kind)
+                annotations.append(annotation);
+        }
+    }
+    return annotations;
 }
 
 // The placeholders in a text, sorted: %1 to %99, and the count (%n, %Ln).
@@ -223,6 +241,58 @@ private slots:
         QVERIFY(backend.document()->firstBlock().blockFormat().alignment() & Qt::AlignHCenter);
     }
 
+    void backendInsertsSemanticCommentsAndFootnotes() {
+        Backend backend;
+        backend.document()->setPlainText("Hello brave world");
+
+        QVERIFY(!backend.insertComment(" ", "Ada"));
+        QCOMPARE(backend.statusMessage(), QString("Enter comment text"));
+        QVERIFY(!backend.insertFootnote(" "));
+        QCOMPARE(backend.statusMessage(), QString("Enter footnote text"));
+
+        backend.updateCursor(11, 6, 11);
+        QVERIFY2(backend.insertComment("Needs citation", "Ada"), qPrintable(backend.statusMessage()));
+        QCOMPARE(backend.statusMessage(), QString("Comment inserted"));
+        const QList<MediaFormat::Annotation> comments = annotationsInDocument(backend.document(), MediaFormat::CommentAnnotation);
+        QCOMPARE(comments.size(), 1);
+        QCOMPARE(comments.at(0).kind, MediaFormat::CommentAnnotation);
+        QCOMPARE(comments.at(0).id, 1);
+        QCOMPARE(comments.at(0).text, QString("Needs citation"));
+        QCOMPARE(comments.at(0).author, QString("Ada"));
+        QVERIFY(!comments.at(0).date.isEmpty());
+        QVERIFY(QDateTime::fromString(comments.at(0).date, Qt::ISODate).isValid());
+        QCOMPARE(comments.at(0).key, QString("brave"));
+
+        const int end = backend.document()->characterCount() - 1;
+        backend.updateCursor(end, end, end);
+        QVERIFY2(backend.insertFootnote("First note"), qPrintable(backend.statusMessage()));
+        QCOMPARE(backend.statusMessage(), QString("Footnote inserted"));
+        const QList<MediaFormat::Annotation> footnotes = annotationsInDocument(backend.document(), MediaFormat::FootnoteAnnotation);
+        QCOMPARE(footnotes.size(), 1);
+        QCOMPARE(footnotes.at(0).kind, MediaFormat::FootnoteAnnotation);
+        QCOMPARE(footnotes.at(0).id, 1);
+        QCOMPARE(footnotes.at(0).text, QString("First note"));
+        QVERIFY(backend.document()->toRawText().contains(QChar(MediaFormat::ObjectReplacement)));
+
+        Backend ordering;
+        ordering.document()->setPlainText("ab");
+        const int orderingEnd = ordering.document()->characterCount() - 1;
+        ordering.updateCursor(orderingEnd, orderingEnd, orderingEnd);
+        QVERIFY(ordering.insertFootnote("later note"));
+        ordering.updateCursor(0, 0, 0);
+        QVERIFY(ordering.insertFootnote("early note"));
+        QStringList visibleNotes;
+        for (QTextBlock block = ordering.document()->begin(); block.isValid(); block = block.next()) {
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const QTextFragment fragment = it.fragment();
+                if (!fragment.isValid() || fragment.charFormat().objectType() != MediaFormat::AnnotationObjectType)
+                    continue;
+                visibleNotes << AnnotationObject::displayText(fragment.charFormat(), ordering.document(), fragment.position());
+            }
+        }
+        QCOMPARE(visibleNotes, QStringList({"1", "2"}));
+    }
+
     void backendSavesOpensMediaAndExportsPdf() {
         QTemporaryDir dir;
         Backend backend;
@@ -363,6 +433,133 @@ private slots:
         QCOMPARE(spacingRoundTripFormat.bottomMargin(), 18.0);
         QCOMPARE(spacingRoundTripFormat.indent(), 2);
         QCOMPARE(spacingRoundTripFormat.lineHeight(), 150.0);
+    }
+
+    void docxWritesAnnotationPackageParts() {
+        QTemporaryDir dir;
+        Backend backend;
+        backend.document()->setPlainText("Hello brave world");
+        backend.updateCursor(11, 6, 11);
+        QVERIFY(backend.insertComment("A useful comment", "Ada Lovelace"));
+        const int end = backend.document()->characterCount() - 1;
+        backend.updateCursor(end, end, end);
+        QVERIFY(backend.insertFootnote("A useful footnote"));
+
+        const QString path = dir.filePath("annotated.docx");
+        QString error;
+        QVERIFY2(DocumentIO::writeDocx(backend.document(), path, &error), qPrintable(error));
+        ZipUtils::Archive archive;
+        QVERIFY2(ZipUtils::readArchive(path, &archive, &error), qPrintable(error));
+        QVERIFY(archive.entries.contains("word/comments.xml"));
+        QVERIFY(archive.entries.contains("word/footnotes.xml"));
+
+        const QString documentXml = QString::fromUtf8(archive.entries.value("word/document.xml"));
+        QVERIFY(documentXml.contains("<w:commentRangeStart w:id=\"1\"/>"));
+        QVERIFY(documentXml.contains("<w:commentRangeEnd w:id=\"1\"/>"));
+        QVERIFY(documentXml.contains("<w:commentReference w:id=\"1\"/>"));
+        QVERIFY(documentXml.contains("<w:footnoteReference w:id=\"1\"/>"));
+        QVERIFY(documentXml.indexOf("<w:commentRangeStart") < documentXml.indexOf("brave"));
+        QVERIFY(documentXml.indexOf("brave") < documentXml.indexOf("<w:commentRangeEnd"));
+        QVERIFY(documentXml.indexOf("<w:commentRangeEnd") < documentXml.indexOf("<w:commentReference"));
+
+        const QString commentsXml = QString::fromUtf8(archive.entries.value("word/comments.xml"));
+        QVERIFY(commentsXml.contains("<w:comment w:id=\"1\""));
+        QVERIFY(commentsXml.contains("w:author=\"Ada Lovelace\""));
+        QVERIFY(commentsXml.contains("w:date=\""));
+        QVERIFY(commentsXml.contains("A useful comment"));
+        QVERIFY(commentsXml.contains("<w:annotationRef/>"));
+
+        const QString footnotesXml = QString::fromUtf8(archive.entries.value("word/footnotes.xml"));
+        QVERIFY(footnotesXml.contains("<w:footnote w:type=\"separator\" w:id=\"-1\">"));
+        QVERIFY(footnotesXml.contains("<w:footnote w:type=\"continuationSeparator\" w:id=\"0\">"));
+        QVERIFY(footnotesXml.contains("<w:footnote w:id=\"1\">"));
+        QVERIFY(footnotesXml.contains("A useful footnote"));
+        QVERIFY(footnotesXml.contains("<w:footnoteRef/>"));
+
+        const QString relationships = QString::fromUtf8(archive.entries.value("word/_rels/document.xml.rels"));
+        QVERIFY(relationships.contains("relationships/comments\" Target=\"comments.xml\""));
+        QVERIFY(relationships.contains("relationships/footnotes\" Target=\"footnotes.xml\""));
+        const QString contentTypes = QString::fromUtf8(archive.entries.value("[Content_Types].xml"));
+        QVERIFY(contentTypes.contains("/word/comments.xml"));
+        QVERIFY(contentTypes.contains("wordprocessingml.comments+xml"));
+        QVERIFY(contentTypes.contains("/word/footnotes.xml"));
+        QVERIFY(contentTypes.contains("wordprocessingml.footnotes+xml"));
+        const QString styles = QString::fromUtf8(archive.entries.value("word/styles.xml"));
+        QVERIFY(styles.contains("w:styleId=\"CommentText\""));
+        QVERIFY(styles.contains("w:styleId=\"CommentReference\""));
+        QVERIFY(styles.contains("w:styleId=\"FootnoteText\""));
+        QVERIFY(styles.contains("w:styleId=\"FootnoteReference\""));
+
+        for (const char *part : {"word/document.xml", "word/comments.xml", "word/footnotes.xml", "word/styles.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"}) {
+            QDomDocument xml;
+            const QDomDocument::ParseResult parsed = xml.setContent(archive.entries.value(QString::fromLatin1(part)), QDomDocument::ParseOption::UseNamespaceProcessing);
+            QVERIFY2(parsed, qPrintable(QStringLiteral("%1: %2").arg(QString::fromLatin1(part), parsed.errorMessage)));
+        }
+
+        QTextDocument plainDocument;
+        plainDocument.setPlainText("No annotations");
+        const QString plainPath = dir.filePath("plain.docx");
+        QVERIFY2(DocumentIO::writeDocx(&plainDocument, plainPath, &error), qPrintable(error));
+        ZipUtils::Archive plainArchive;
+        QVERIFY2(ZipUtils::readArchive(plainPath, &plainArchive, &error), qPrintable(error));
+        QVERIFY(!plainArchive.entries.contains("word/comments.xml"));
+        QVERIFY(!plainArchive.entries.contains("word/footnotes.xml"));
+        QVERIFY(!QString::fromUtf8(plainArchive.entries.value("word/_rels/document.xml.rels")).contains("relationships/comments"));
+        QVERIFY(!QString::fromUtf8(plainArchive.entries.value("[Content_Types].xml")).contains("wordprocessingml.comments+xml"));
+    }
+
+    void docxRejectsMalformedPackage() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("broken.docx");
+        QVERIFY(write(path, "not a zip"));
+        DocumentIO::LoadedDocument loaded;
+        QString error;
+        QVERIFY(!DocumentIO::readDocx(path, &loaded, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void docxRoundTripsSemanticCommentsAndFootnotes() {
+        QTemporaryDir dir;
+        Backend source;
+        source.document()->setPlainText("Hello brave world");
+        source.updateCursor(11, 6, 11);
+        QVERIFY(source.insertComment("Needs <careful> review & approval", "Ada \"Editor\""));
+        const int end = source.document()->characterCount() - 1;
+        source.updateCursor(end, end, end);
+        QVERIFY(source.insertFootnote("First footnote\nsecond line"));
+        const QList<MediaFormat::Annotation> sourceComments = annotationsInDocument(source.document(), MediaFormat::CommentAnnotation);
+        const QList<MediaFormat::Annotation> sourceFootnotes = annotationsInDocument(source.document(), MediaFormat::FootnoteAnnotation);
+        QCOMPARE(sourceComments.size(), 1);
+        QCOMPARE(sourceFootnotes.size(), 1);
+
+        const QString path = dir.filePath("semantic.docx");
+        QVERIFY2(source.saveDocument(path), qPrintable(source.statusMessage()));
+        QTRY_COMPARE_WITH_TIMEOUT(source.statusMessage(), QString("Saved"), 5000);
+        Backend opened;
+        QVERIFY2(opened.openDocument(path), qPrintable(opened.statusMessage()));
+        QTRY_VERIFY_WITH_TIMEOUT(annotationsInDocument(opened.document()).size() == 2, 5000);
+
+        const QList<MediaFormat::Annotation> comments = annotationsInDocument(opened.document(), MediaFormat::CommentAnnotation);
+        const QList<MediaFormat::Annotation> footnotes = annotationsInDocument(opened.document(), MediaFormat::FootnoteAnnotation);
+        QCOMPARE(comments.size(), 1);
+        QCOMPARE(footnotes.size(), 1);
+        QCOMPARE(comments.at(0).kind, MediaFormat::CommentAnnotation);
+        QCOMPARE(comments.at(0).id, sourceComments.at(0).id);
+        QCOMPARE(comments.at(0).text, sourceComments.at(0).text);
+        QCOMPARE(comments.at(0).author, sourceComments.at(0).author);
+        QCOMPARE(comments.at(0).date, sourceComments.at(0).date);
+        QCOMPARE(comments.at(0).key, QString("brave"));
+        QCOMPARE(footnotes.at(0).kind, MediaFormat::FootnoteAnnotation);
+        QCOMPARE(footnotes.at(0).id, sourceFootnotes.at(0).id);
+        QCOMPARE(footnotes.at(0).text, sourceFootnotes.at(0).text);
+        QVERIFY(!opened.document()->toRawText().contains(QChar(0xe100)));
+        QVERIFY(!opened.document()->toRawText().contains("IXELA1."));
+        QVERIFY(opened.document()->toPlainText().contains("Hello brave"));
+        QVERIFY(opened.document()->toPlainText().contains("world"));
+
+        const QString pdf = dir.filePath("semantic.pdf");
+        QVERIFY2(opened.exportPdf(pdf), qPrintable(opened.statusMessage()));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(pdf).size() > 100, 5000);
     }
 
     void mailMergeParsesCsvAndPreservesTemplateFormatting() {
@@ -530,6 +727,67 @@ private slots:
                     && format.property(MediaFormat::VideoPathProperty).toString() == loaded.videos.at(0).path;
             }
         QVERIFY(foundVideoObject);
+    }
+
+    void docxRoundTripsVideoAndAnnotationsTogether() {
+        QTemporaryDir dir;
+        const QString videoPath = dir.filePath("combined.mp4");
+        const QByteArray videoBytes("combined synthetic video bytes");
+        QVERIFY(write(videoPath, videoBytes));
+
+        QTextDocument document;
+        QTextCursor cursor(&document);
+        cursor.insertText("Video ");
+        QTextCharFormat videoFormat;
+        videoFormat.setObjectType(MediaFormat::VideoObjectType);
+        videoFormat.setProperty(MediaFormat::VideoPathProperty, videoPath);
+        videoFormat.setProperty(MediaFormat::VideoTitleProperty, "combined.mp4");
+        videoFormat.setProperty(MediaFormat::MediaWidthProperty, 320.0);
+        videoFormat.setProperty(MediaFormat::MediaHeightProperty, 180.0);
+        cursor.insertText(QString(QChar(MediaFormat::ObjectReplacement)), videoFormat);
+        cursor.insertText(" anchor");
+        MediaFormat::Annotation comment;
+        comment.kind = MediaFormat::CommentAnnotation;
+        comment.id = 1;
+        comment.text = "Combined comment";
+        comment.author = "Ada";
+        comment.key = "anchor";
+        cursor.insertText(QString(QChar(MediaFormat::ObjectReplacement)), MediaFormat::annotationFormat(comment));
+        cursor.insertText(" end");
+        MediaFormat::Annotation footnote;
+        footnote.kind = MediaFormat::FootnoteAnnotation;
+        footnote.id = 1;
+        footnote.text = "Combined footnote";
+        cursor.insertText(QString(QChar(MediaFormat::ObjectReplacement)), MediaFormat::annotationFormat(footnote));
+
+        const QString docx = dir.filePath("combined.docx");
+        QString error;
+        QVERIFY2(DocumentIO::writeDocx(&document, docx, &error), qPrintable(error));
+        ZipUtils::Archive archive;
+        QVERIFY2(ZipUtils::readArchive(docx, &archive, &error), qPrintable(error));
+        QVERIFY(archive.entries.contains("word/media/video1.mp4"));
+        QVERIFY(archive.entries.contains("word/comments.xml"));
+        QVERIFY(archive.entries.contains("word/footnotes.xml"));
+        const QString documentXml = QString::fromUtf8(archive.entries.value("word/document.xml"));
+        QVERIFY(documentXml.contains("<w:movie r:id="));
+        QVERIFY(documentXml.contains("<w:commentReference w:id=\"1\"/>"));
+        QVERIFY(documentXml.contains("<w:footnoteReference w:id=\"1\"/>"));
+
+        qputenv("XDG_CACHE_HOME", dir.filePath("cache").toUtf8());
+        DocumentIO::LoadedDocument loaded;
+        QVERIFY2(DocumentIO::readDocx(docx, &loaded, &error), qPrintable(error));
+        QCOMPARE(loaded.videos.size(), 1);
+        QTextDocument roundTrip;
+        roundTrip.setHtml(loaded.html);
+        DocumentIO::materializeEmbeddedVideos(&roundTrip, loaded);
+        QCOMPARE(MediaFormat::restoreAnnotationObjects(&roundTrip), 2);
+        QCOMPARE(annotationsInDocument(&roundTrip).size(), 2);
+        bool foundVideoObject = false;
+        for (QTextBlock block = roundTrip.begin(); block.isValid() && !foundVideoObject; block = block.next())
+            for (auto it = block.begin(); !it.atEnd() && !foundVideoObject; ++it)
+                foundVideoObject = it.fragment().charFormat().objectType() == MediaFormat::VideoObjectType;
+        QVERIFY(foundVideoObject);
+        QVERIFY(!roundTrip.toRawText().contains(QChar(0xe100)));
     }
 
     void themeFallsBack() {
@@ -748,6 +1006,12 @@ private slots:
         QVERIFY(editor);
         QVERIFY(item(window->contentItem(), "boldButton"));
         QVERIFY(item(window->contentItem(), "page"));
+        auto *commentDialog = window->findChild<QObject *>("commentDialog");
+        QVERIFY(commentDialog);
+        QCOMPARE(commentDialog->property("title").toString(), QString("Insert comment"));
+        auto *footnoteDialog = window->findChild<QObject *>("footnoteDialog");
+        QVERIFY(footnoteDialog);
+        QCOMPARE(footnoteDialog->property("title").toString(), QString("Insert footnote"));
         auto *title = item(window->contentItem(), "documentTitle");
         QVERIFY(title);
         QCOMPARE(title->property("text").toString(), QString("Untitled"));

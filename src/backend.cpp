@@ -133,6 +133,7 @@ void Backend::applyLoadedDocument(const QString &path, const DocumentIO::LoadedD
     else {
         m_document->setHtml(loaded.html);
         DocumentIO::materializeEmbeddedVideos(m_document, loaded);
+        MediaFormat::restoreAnnotationObjects(m_document);
     }
     m_document->clearUndoRedoStacks();
     m_document->setModified(false);
@@ -797,6 +798,67 @@ bool Backend::insertVideo(const QString &pathOrUrl) {
     cursor.setPosition(qBound(0, m_cursorPosition, m_document->characterCount() - 1));
     cursor.insertText(QString(QChar(MediaFormat::ObjectReplacement)), format);
     setStatus(tr("Video inserted"));
+    return true;
+}
+
+int Backend::nextAnnotationId(int kind) const {
+    int highest = 0;
+    for (QTextBlock block = m_document->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid() || fragment.charFormat().objectType() != MediaFormat::AnnotationObjectType)
+                continue;
+            const MediaFormat::Annotation annotation = MediaFormat::annotationFromFormat(fragment.charFormat());
+            if (annotation.kind == kind)
+                highest = qMax(highest, annotation.id);
+        }
+    }
+    return highest + 1;
+}
+
+void Backend::insertAnnotationObject(const MediaFormat::Annotation &annotation) {
+    QTextCursor cursor = selectionCursor();
+    cursor.setPosition(cursor.hasSelection() ? cursor.selectionEnd() : cursor.position());
+    cursor.insertText(QString(QChar(MediaFormat::ObjectReplacement)), MediaFormat::annotationFormat(annotation));
+    m_cursorPosition = cursor.position();
+    m_selectionStart = m_cursorPosition;
+    m_selectionEnd = m_cursorPosition;
+    emit cursorSelectionRequested(m_cursorPosition, m_cursorPosition);
+    refreshFormat();
+}
+
+bool Backend::insertComment(const QString &text, const QString &author) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
+        setStatus(tr("Enter comment text"), true);
+        return false;
+    }
+    QTextCursor selection = selectionCursor();
+    MediaFormat::Annotation annotation;
+    annotation.kind = MediaFormat::CommentAnnotation;
+    annotation.id = nextAnnotationId(annotation.kind);
+    annotation.text = trimmed;
+    annotation.author = author.trimmed();
+    annotation.date = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    if (selection.hasSelection())
+        annotation.key = selection.selectedText();
+    insertAnnotationObject(annotation);
+    setStatus(tr("Comment inserted"));
+    return true;
+}
+
+bool Backend::insertFootnote(const QString &text) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
+        setStatus(tr("Enter footnote text"), true);
+        return false;
+    }
+    MediaFormat::Annotation annotation;
+    annotation.kind = MediaFormat::FootnoteAnnotation;
+    annotation.id = nextAnnotationId(annotation.kind);
+    annotation.text = trimmed;
+    insertAnnotationObject(annotation);
+    setStatus(tr("Footnote inserted"));
     return true;
 }
 

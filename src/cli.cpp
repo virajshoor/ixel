@@ -1,5 +1,6 @@
 #include "cli.h"
 
+#include "annotationdata.h"
 #include "annotationobject.h"
 #include "documentio.h"
 #include "mailmerge.h"
@@ -47,6 +48,7 @@ bool loadIntoDocument(const QString &path, QTextDocument *document, QString *err
     else {
         document->setHtml(loaded.html);
         DocumentIO::materializeEmbeddedVideos(document, loaded);
+        MediaFormat::restoreAnnotationObjects(document);
     }
     return true;
 }

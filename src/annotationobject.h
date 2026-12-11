@@ -17,4 +17,5 @@ public:
     void drawObject(QPainter *painter, const QRectF &rect, QTextDocument *doc, int posInDocument, const QTextFormat &format) override;
 
     static QString displayText(const QTextFormat &format);
+    static QString displayText(const QTextFormat &format, QTextDocument *document, int position);
 };
