@@ -162,6 +162,9 @@ private:
         int type = 0;
         int start = 0;
         int end = 0;
+        int id = 0;
+        QString author;
+        QString date;
     };
 
     QTextCursor selectionCursor() const;
@@ -185,6 +188,7 @@ private:
     void resetTrackedSnapshot();
     void markInsertion(int position, int length, int revisionId);
     void insertDeletion(int position, const QString &text, int revisionId);
+    void reinsertTrackedDeletion(int position, const QString &text);
     int uniformRevisionType(int position, int length) const;
     bool revisionRangeAtCursor(RevisionRange *result) const;
     void refreshRevisionAtCursor();

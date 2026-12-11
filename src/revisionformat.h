@@ -47,10 +47,16 @@ inline void restoreVisualProperty(QTextCharFormat *format, int visualProperty, i
         format->setProperty(visualProperty, format->property(originalProperty));
 }
 
-inline void clearRevisionMarkup(QTextCharFormat *format) {
+inline void restoreVisualProperties(QTextCharFormat *format) {
+    if (!format->hasProperty(TypeProperty))
+        return;
     restoreVisualProperty(format, QTextFormat::ForegroundBrush, HadForegroundProperty, OriginalForegroundProperty);
     restoreVisualProperty(format, QTextFormat::TextUnderlineStyle, HadUnderlineProperty, OriginalUnderlineProperty);
     restoreVisualProperty(format, QTextFormat::FontStrikeOut, HadStrikeOutProperty, OriginalStrikeOutProperty);
+}
+
+inline void clearRevisionMarkup(QTextCharFormat *format) {
+    restoreVisualProperties(format);
     for (int property = TypeProperty; property <= OriginalStrikeOutProperty; ++property)
         format->clearProperty(property);
 }

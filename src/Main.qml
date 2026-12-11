@@ -87,7 +87,10 @@ ApplicationWindow {
     Connections {
         target: backend
         function onCursorSelectionRequested(start, end) {
-            editor.select(start, end)
+            if (start === end)
+                editor.cursorPosition = end
+            else
+                editor.select(start, end)
             editor.forceActiveFocus()
         }
     }

@@ -174,10 +174,14 @@ QList<Backend::RevisionRange> Backend::scanRevisionRanges(int *maxId) const {
                 continue;
             highestId = qMax(highestId, fragment.charFormat().property(RevisionFormat::IdProperty).toInt());
             const int end = fragment.position() + fragment.length();
-            if (!ranges.isEmpty() && ranges.last().type == type && ranges.last().end == fragment.position())
+            if (!ranges.isEmpty() && ranges.last().type == type && ranges.last().end == fragment.position()) {
                 ranges.last().end = end;
-            else
-                ranges.append({type, fragment.position(), end});
+            } else {
+                ranges.append({type, fragment.position(), end,
+                               fragment.charFormat().property(RevisionFormat::IdProperty).toInt(),
+                               fragment.charFormat().property(RevisionFormat::AuthorProperty).toString(),
+                               fragment.charFormat().property(RevisionFormat::DateProperty).toString()});
+            }
         }
     }
     if (maxId)
@@ -261,6 +265,32 @@ void Backend::insertDeletion(int position, const QString &text, int revisionId) 
     cursor.endEditBlock();
 }
 
+void Backend::reinsertTrackedDeletion(int position, const QString &text) {
+    if (text.isEmpty())
+        return;
+    RevisionRange source;
+    bool found = false;
+    const int end = position + text.size();
+    for (const RevisionRange &range : m_revisionRanges) {
+        if (range.type == RevisionFormat::Deletion && range.start < end && range.end > position) {
+            source = range;
+            found = true;
+            break;
+        }
+    }
+
+    QTextCursor cursor(m_document);
+    cursor.setPosition(position);
+    QTextCharFormat base = cursor.charFormat();
+    clearRevisionMarkup(&base);
+    const int id = found && source.id > 0 ? source.id : m_nextRevisionId++;
+    const QString author = found && !source.author.isEmpty() ? source.author : revisionAuthor();
+    const QString date = found && !source.date.isEmpty() ? source.date : revisionDate();
+    cursor.beginEditBlock();
+    cursor.insertText(text, revisionFormat(base, RevisionFormat::Deletion, id, author, date));
+    cursor.endEditBlock();
+}
+
 void Backend::handleContentsChange(int position, int charsRemoved, int charsAdded) {
     if (m_revisionMutation)
         return;
@@ -281,8 +311,12 @@ void Backend::handleContentsChange(int position, int charsRemoved, int charsAdde
         markInsertion(position, charsAdded, revisionId);
     if (charsRemoved > 0 && removedType == 0)
         insertDeletion(position, removed, revisionId);
+    else if (charsRemoved > 0 && removedType == RevisionFormat::Deletion)
+        reinsertTrackedDeletion(position, removed);
     m_revisionMutation = false;
     resetTrackedSnapshot();
+    if (charsRemoved > 0 && charsAdded == 0 && (removedType == 0 || removedType == RevisionFormat::Deletion))
+        emit cursorSelectionRequested(position, position);
 }
 
 void Backend::setTrackChanges(bool enabled) {
@@ -318,8 +352,29 @@ bool Backend::applyRevision(const RevisionRange &range, bool accept) {
 }
 
 bool Backend::applyRevisionAtCursor(bool accept) {
-    RevisionRange range;
-    return revisionRangeAtCursor(&range) && applyRevision(range, accept);
+    RevisionRange hit;
+    if (!revisionRangeAtCursor(&hit))
+        return false;
+    const QList<RevisionRange> ranges = m_revisionRanges;
+    int index = -1;
+    for (int i = 0; i < ranges.size(); ++i) {
+        if (ranges.at(i).type == hit.type && ranges.at(i).start == hit.start && ranges.at(i).end == hit.end) {
+            index = i;
+            break;
+        }
+    }
+    if (index < 0)
+        return false;
+    int first = index;
+    int last = index;
+    while (first > 0 && ranges.at(first - 1).end == ranges.at(first).start)
+        --first;
+    while (last + 1 < ranges.size() && ranges.at(last).end == ranges.at(last + 1).start)
+        ++last;
+    bool applied = false;
+    for (int i = last; i >= first; --i)
+        applied = applyRevision(ranges.at(i), accept) || applied;
+    return applied;
 }
 
 int Backend::applyAllRevisions(bool accept) {

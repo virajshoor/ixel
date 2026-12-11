@@ -497,6 +497,15 @@ private slots:
         QCOMPARE(rejectedReplacement.rejectAllChanges(), 2);
         QCOMPARE(rejectedReplacement.document()->toRawText(), QString("hello world"));
         QCOMPARE(rejectedReplacement.revisionCount(), 0);
+
+        Backend cursorReplacement;
+        cursorReplacement.document()->setPlainText("hello world");
+        cursorReplacement.setTrackChanges(true);
+        replaceRange(cursorReplacement.document(), 6, 5, "there");
+        cursorReplacement.updateCursor(11, 11, 11);
+        QVERIFY(cursorReplacement.acceptChangeAtCursor());
+        QCOMPARE(cursorReplacement.document()->toRawText(), QString("hello there"));
+        QCOMPARE(cursorReplacement.revisionCount(), 0);
     }
 
     void docxWritesTrackedChangesAndPdfExports() {
@@ -520,6 +529,22 @@ private slots:
         QVERIFY(xml.contains("w:date="));
         QVERIFY(xml.contains("<w:delText xml:space=\"preserve\">world</w:delText>"));
         QVERIFY(xml.contains("<w:t xml:space=\"preserve\">there</w:t>"));
+        QVERIFY(!xml.contains("047857"));
+        QVERIFY(!xml.contains("DC2626"));
+        QSet<QString> revisionIds;
+        for (const QString &tag : {QString("w:ins"), QString("w:del")}) {
+            const QDomNodeList elements = parsed.elementsByTagName(tag);
+            for (int i = 0; i < elements.size(); ++i) {
+                const QString id = elements.at(i).toElement().attribute("w:id");
+                QVERIFY(!id.isEmpty());
+                QVERIFY(!revisionIds.contains(id));
+                revisionIds.insert(id);
+            }
+        }
+        QCOMPARE(revisionIds.size(), 2);
+        QVERIFY(QString::fromUtf8(archive.entries.value("word/settings.xml")).contains("<w:trackRevisions/>"));
+        QVERIFY(QString::fromUtf8(archive.entries.value("[Content_Types].xml")).contains("/word/settings.xml"));
+        QVERIFY(QString::fromUtf8(archive.entries.value("word/_rels/document.xml.rels")).contains("Target=\"settings.xml\""));
 
         Backend opened;
         QVERIFY2(opened.openDocument(docx), qPrintable(opened.statusMessage()));
@@ -1318,6 +1343,9 @@ private slots:
         QTRY_COMPARE(backend.revisionCount(), 1);
         QCOMPARE(backend.document()->toRawText(), QString("ab"));
         QCOMPARE(formatAt(backend.document(), 1).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTRY_COMPARE(backend.document()->toRawText(), QString("ab"));
+        QCOMPARE(formatAt(backend.document(), 0).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

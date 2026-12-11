@@ -95,7 +95,9 @@ QString alignmentValue(Qt::Alignment alignment) {
     return {};
 }
 
-QString runProperties(const QTextCharFormat &format) {
+QString runProperties(const QTextCharFormat &inputFormat) {
+    QTextCharFormat format = inputFormat;
+    RevisionFormat::restoreVisualProperties(&format);
     QString properties;
     const QString family = format.fontFamilies().toStringList().value(0);
     if (!family.isEmpty())
@@ -163,7 +165,9 @@ struct DocxWriteContext {
     int sdtIndex = 1;
     int videoIndex = 1;
     int relationshipIndex = 10;
+    int revisionIndex = 1;
     bool usesNumbering = false;
+    bool usesRevisions = false;
     QSet<QString> videoExtensions;
 };
 
@@ -385,12 +389,13 @@ QString sourcesXml(const QList<MediaFormat::Annotation> &citations) {
 }
 
 
-QString revisionWrapper(const QTextCharFormat &format, const QString &run) {
+QString revisionWrapper(DocxWriteContext *context, const QTextCharFormat &format, const QString &run) {
     const int type = format.property(RevisionFormat::TypeProperty).toInt();
     if (type != RevisionFormat::Insertion && type != RevisionFormat::Deletion)
         return run;
     const QString name = type == RevisionFormat::Insertion ? QStringLiteral("w:ins") : QStringLiteral("w:del");
-    const QString id = QString::number(format.property(RevisionFormat::IdProperty).toInt());
+    const QString id = QString::number(context->revisionIndex++);
+    context->usesRevisions = true;
     const QString author = xmlEscape(format.property(RevisionFormat::AuthorProperty).toString());
     const QString date = xmlEscape(format.property(RevisionFormat::DateProperty).toString());
     return "<" + name + " w:id=\"" + id + "\" w:author=\"" + author + "\" w:date=\"" + date + "\">" + run + "</" + name + ">";
@@ -478,7 +483,7 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
             run = "<w:hyperlink r:id=\"" + relationship + "\">" + run + "</w:hyperlink>";
         }
         if (!run.isEmpty())
-            run = revisionWrapper(format, run);
+            run = revisionWrapper(context, format, run);
         runs += run;
     };
 
@@ -1353,6 +1358,8 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         context.files.insert("word/comments.xml", commentsXml(context.comments).toUtf8());
     if (!context.footnotes.isEmpty())
         context.files.insert("word/footnotes.xml", footnotesXml(context.footnotes).toUtf8());
+    if (context.usesRevisions)
+        context.files.insert("word/settings.xml", QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:trackRevisions/></w:settings>").toUtf8());
     if (!context.citations.isEmpty()) {
         context.files.insert("customXml/item1.xml", sourcesXml(context.citations).toUtf8());
         context.files.insert("customXml/itemProps1.xml", R"XML(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1382,6 +1389,8 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         overrides += "<Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>";
     if (!context.citations.isEmpty())
         overrides += "<Override PartName=\"/customXml/itemProps1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.customXmlProperties+xml\"/>";
+    if (context.usesRevisions)
+        overrides += "<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>";
     context.files.insert("[Content_Types].xml", ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" + overrides + "</Types>").toUtf8());
 
     context.files.insert("_rels/.rels", R"XML(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1396,6 +1405,8 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         documentRelationships += "<Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes\" Target=\"footnotes.xml\"/>";
     if (!context.citations.isEmpty())
         documentRelationships += "<Relationship Id=\"rId5\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"../customXml/item1.xml\"/>";
+    if (context.usesRevisions)
+        documentRelationships += "<Relationship Id=\"rId6\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>";
     documentRelationships += context.relationships;
     context.files.insert("word/_rels/document.xml.rels", ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" + documentRelationships + "</Relationships>").toUtf8());
 
