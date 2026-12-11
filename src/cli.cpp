@@ -1,5 +1,6 @@
 #include "cli.h"
 
+#include "annotationobject.h"
 #include "documentio.h"
 #include "mailmerge.h"
 #include "mediaformat.h"
@@ -163,7 +164,8 @@ int runIxelCli(const QStringList &arguments, bool *handled) {
         ok = DocumentIO::writeDocument(&document, output, &error);
     } else {
         VideoObject videoObject;
-        ok = DocumentIO::exportPdf(&document, output, MediaFormat::VideoObjectType, &videoObject, &error);
+        AnnotationObject annotationObject;
+        ok = DocumentIO::exportPdf(&document, output, MediaFormat::VideoObjectType, &videoObject, MediaFormat::AnnotationObjectType, &annotationObject, &error);
     }
 
     QJsonObject result = baseResult(command, ok);

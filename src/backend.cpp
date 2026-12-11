@@ -28,6 +28,7 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     m_document->setUndoRedoEnabled(true);
     m_document->setDefaultFont(QFont(QStringLiteral("Sans Serif"), 11.5));
     m_document->documentLayout()->registerHandler(MediaFormat::VideoObjectType, &m_videoObject);
+    m_document->documentLayout()->registerHandler(MediaFormat::AnnotationObjectType, &m_annotationObject);
 
     connect(m_document, &QTextDocument::modificationChanged, this, [this](bool) { emit dirtyChanged(); });
     connect(m_document, &QTextDocument::contentsChanged, this, [this] {
@@ -232,7 +233,8 @@ bool Backend::exportPdf(const QString &pathOrUrl) {
     setStatus(tr("Exporting PDF…"));
     QThread *worker = QThread::create([copy, path, result] {
         VideoObject videoObject;
-        result->ok = DocumentIO::exportPdf(copy, path, MediaFormat::VideoObjectType, &videoObject, &result->error);
+        AnnotationObject annotationObject;
+        result->ok = DocumentIO::exportPdf(copy, path, MediaFormat::VideoObjectType, &videoObject, MediaFormat::AnnotationObjectType, &annotationObject, &result->error);
         delete copy;
     });
     connect(worker, &QThread::finished, this, [this, worker, result] {
@@ -296,6 +298,7 @@ bool Backend::printDocument() {
 
     QTextDocument *copy = m_document->clone();
     copy->documentLayout()->registerHandler(MediaFormat::VideoObjectType, &m_videoObject);
+    copy->documentLayout()->registerHandler(MediaFormat::AnnotationObjectType, &m_annotationObject);
     copy->print(&printer);
     delete copy;
     setStatus(tr("Sent to printer"));

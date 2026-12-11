@@ -884,6 +884,11 @@ bool DocumentIO::writeDocument(QTextDocument *document, const QString &path, QSt
 }
 
 bool DocumentIO::exportPdf(QTextDocument *document, const QString &path, int videoObjectType, QObject *videoHandler, QString *error) {
+    return exportPdf(document, path, videoObjectType, videoHandler, 0, nullptr, error);
+}
+
+bool DocumentIO::exportPdf(QTextDocument *document, const QString &path, int videoObjectType, QObject *videoHandler,
+                           int annotationObjectType, QObject *annotationHandler, QString *error) {
     QPdfWriter writer(path);
     writer.setPdfVersion(QPagedPaintDevice::PdfVersion_1_6);
     writer.setPageSize(QPageSize(QPageSize::A4));
@@ -893,6 +898,8 @@ bool DocumentIO::exportPdf(QTextDocument *document, const QString &path, int vid
     std::unique_ptr<QTextDocument> copy(document->clone());
     if (videoHandler)
         copy->documentLayout()->registerHandler(videoObjectType, videoHandler);
+    if (annotationHandler)
+        copy->documentLayout()->registerHandler(annotationObjectType, annotationHandler);
     const QRectF paint = writer.pageLayout().paintRectPixels(writer.resolution());
     copy->setPageSize(paint.size());
     copy->print(&writer);

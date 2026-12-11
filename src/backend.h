@@ -1,5 +1,6 @@
 #pragma once
 
+#include "annotationobject.h"
 #include "documentio.h"
 #include "mediaformat.h"
 #include "videoobject.h"
@@ -154,6 +155,7 @@ private:
 
     QTextDocument *m_document = nullptr;
     VideoObject m_videoObject;
+    AnnotationObject m_annotationObject;
     QString m_filePath;
     QString m_statusMessage;
     bool m_errorIsVisible = false;
