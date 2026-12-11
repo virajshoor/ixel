@@ -787,6 +787,14 @@ ApplicationWindow {
             onTriggered: footnoteDialog.open()
         }
         MenuItem {
+            text: qsTr("Citation…")
+            onTriggered: citationDialog.open()
+        }
+        MenuItem {
+            text: qsTr("Equation…")
+            onTriggered: equationDialog.open()
+        }
+        MenuItem {
             text: qsTr("Page break")
             onTriggered: backend.insertPageBreak()
         }
@@ -1045,6 +1053,90 @@ ApplicationWindow {
                 implicitWidth: 360
                 implicitHeight: 110
                 wrapMode: TextEdit.Wrap
+            }
+        }
+    }
+
+    Dialog {
+        id: citationDialog
+        objectName: "citationDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Insert citation")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        function validate() {
+            standardButton(Dialog.Ok).enabled = citationAuthor.text.trim().length > 0
+                && citationTitle.text.trim().length > 0 && citationYear.text.trim().length > 0
+        }
+        onOpened: {
+            citationAuthor.text = ""
+            citationTitle.text = ""
+            citationYear.text = ""
+            citationKey.text = ""
+            validate()
+            citationAuthor.forceActiveFocus()
+        }
+        onAccepted: backend.insertCitation(citationAuthor.text, citationTitle.text, citationYear.text, citationKey.text)
+
+        GridLayout {
+            columns: 2
+            rowSpacing: 12
+            columnSpacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label { text: qsTr("Author") }
+            TextField { id: citationAuthor; objectName: "citationAuthor"; implicitWidth: 330; onTextChanged: citationDialog.validate() }
+            Label { text: qsTr("Title") }
+            TextField { id: citationTitle; objectName: "citationTitle"; implicitWidth: 330; onTextChanged: citationDialog.validate() }
+            Label { text: qsTr("Year") }
+            TextField { id: citationYear; objectName: "citationYear"; implicitWidth: 330; onTextChanged: citationDialog.validate() }
+            Label { text: qsTr("Key (optional)") }
+            TextField { id: citationKey; objectName: "citationKey"; implicitWidth: 330; placeholderText: "lovelace1843" }
+        }
+    }
+
+    Dialog {
+        id: equationDialog
+        objectName: "equationDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Insert equation")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        function validate() {
+            standardButton(Dialog.Ok).enabled = equationText.text.trim().length > 0
+        }
+        onOpened: {
+            equationText.text = ""
+            validate()
+            equationText.forceActiveFocus()
+        }
+        onAccepted: backend.insertEquation(equationText.text)
+
+        GridLayout {
+            columns: 2
+            rowSpacing: 12
+            columnSpacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label { text: qsTr("Equation") }
+            TextField {
+                id: equationText
+                objectName: "equationText"
+                implicitWidth: 420
+                placeholderText: "x = (-b ± √(b² - 4ac)) / 2a"
+                onTextChanged: equationDialog.validate()
             }
         }
     }

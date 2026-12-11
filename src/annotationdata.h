@@ -14,6 +14,7 @@ struct Annotation {
     QString author;
     QString date;
     QString key;
+    QString title;
 };
 
 Annotation annotationFromFormat(const QTextCharFormat &format);

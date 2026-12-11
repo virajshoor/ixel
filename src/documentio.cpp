@@ -153,9 +153,12 @@ struct DocxWriteContext {
     QString relationships;
     QList<MediaFormat::Annotation> comments;
     QList<MediaFormat::Annotation> footnotes;
+    QList<MediaFormat::Annotation> citations;
     QSet<int> commentIds;
     QSet<int> footnoteIds;
+    QHash<QString, int> citationIndexes;
     int imageIndex = 1;
+    int sdtIndex = 1;
     int videoIndex = 1;
     int relationshipIndex = 10;
     bool usesNumbering = false;
@@ -321,6 +324,64 @@ QString footnoteReferenceXml(int id) {
     return "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"" + QString::number(id) + "\"/></w:r>";
 }
 
+QString equationMath(const MediaFormat::Annotation &equationAnnotation) {
+    const QString equation = equationAnnotation.text.trimmed();
+    if (equation.isEmpty())
+        return {};
+    return "<m:oMath><m:r><m:t xml:space=\"preserve\">" + xmlEscape(equation) + "</m:t></m:r></m:oMath>";
+}
+
+QString citationSdt(DocxWriteContext *context, MediaFormat::Annotation citation) {
+    if (citation.key.isEmpty())
+        citation.key = QStringLiteral("source");
+    if (citation.text.isEmpty())
+        citation.text = "(" + citation.key + ")";
+    if (!context->citationIndexes.contains(citation.key)) {
+        context->citationIndexes.insert(citation.key, context->citations.size() + 1);
+        context->citations.append(citation);
+    }
+
+    const QString id = QString::number(100000 + context->sdtIndex++);
+    return "<w:sdt><w:sdtPr><w:id w:val=\"" + id + "\"/><w:citation/></w:sdtPr><w:sdtContent>"
+        "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+        "<w:r><w:instrText xml:space=\"preserve\"> CITATION " + xmlEscape(citation.key) + " \\l 1033 </w:instrText></w:r>"
+        "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+        + textRun(QTextCharFormat(), citation.text) +
+        "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+        "</w:sdtContent></w:sdt>";
+}
+
+QString sourceGuid(const QString &key) {
+    QByteArray hex = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex().left(32).toUpper();
+    hex[12] = '4';
+    hex[16] = '8';
+    return "{" + QString::fromLatin1(hex.left(8)) + "-" + QString::fromLatin1(hex.mid(8, 4))
+        + "-" + QString::fromLatin1(hex.mid(12, 4)) + "-" + QString::fromLatin1(hex.mid(16, 4))
+        + "-" + QString::fromLatin1(hex.mid(20, 12)) + "}";
+}
+
+QString sourcesXml(const QList<MediaFormat::Annotation> &citations) {
+    QString xml = QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<b:Sources SelectedStyle=\"\\APA.XSL\" StyleName=\"APA\" xmlns:b=\"http://schemas.openxmlformats.org/officeDocument/2006/bibliography\" xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/bibliography\">");
+    for (int i = 0; i < citations.size(); ++i) {
+        const MediaFormat::Annotation &citation = citations.at(i);
+        const QStringList names = citation.author.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        const QString last = names.isEmpty() ? citation.author : names.constLast();
+        const QString first = names.size() > 1 ? QStringList(names.mid(0, names.size() - 1)).join(' ') : QString();
+        xml += "<b:Source><b:Tag>" + xmlEscape(citation.key) + "</b:Tag><b:SourceType>Book</b:SourceType>"
+            "<b:Guid>" + sourceGuid(citation.key) + "</b:Guid>"
+            "<b:Author><b:Author><b:NameList><b:Person><b:Last>" + xmlEscape(last) + "</b:Last>";
+        if (!first.isEmpty())
+            xml += "<b:First>" + xmlEscape(first) + "</b:First>";
+        xml += "</b:Person></b:NameList></b:Author></b:Author>"
+            "<b:Title>" + xmlEscape(citation.title) + "</b:Title>"
+            "<b:Year>" + xmlEscape(citation.date) + "</b:Year>"
+            "<b:RefOrder>" + QString::number(i + 1) + "</b:RefOrder><b:LCID>0</b:LCID></b:Source>";
+    }
+    return xml + "</b:Sources>";
+}
+
+
 QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const QTextBlock &block) {
     const QTextBlockFormat blockFormat = block.blockFormat();
     QString paragraphProperties;
@@ -415,6 +476,14 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
         emitEventsAt(fragmentStart);
         if (format.objectType() == MediaFormat::AnnotationObjectType) {
             const MediaFormat::Annotation annotation = MediaFormat::annotationFromFormat(format);
+            if (annotation.kind == MediaFormat::EquationAnnotation) {
+                runs += equationMath(annotation);
+                continue;
+            }
+            if (annotation.kind == MediaFormat::CitationAnnotation) {
+                runs += citationSdt(context, annotation);
+                continue;
+            }
             const bool serializedReference = (annotation.kind == MediaFormat::CommentAnnotation && annotation.id >= 0)
                 || (annotation.kind == MediaFormat::FootnoteAnnotation && annotation.id > 0);
             if (!serializedReference)
@@ -579,6 +648,74 @@ QDomElement firstDescendant(const QDomElement &element, const QString &localName
     return {};
 }
 
+void collectDescendantText(const QDomElement &element, const QString &localName, QString *text) {
+    if (element.localName() == localName || element.tagName() == localName)
+        *text += element.text();
+    for (QDomElement child = element.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
+        collectDescendantText(child, localName, text);
+}
+
+QString descendantText(const QDomElement &element, const QString &localName) {
+    QString text;
+    collectDescendantText(element, localName, &text);
+    return text;
+}
+
+QHash<QString, MediaFormat::Annotation> bibliographySources(const ZipUtils::Archive &archive) {
+    QHash<QString, MediaFormat::Annotation> sources;
+    const QList<QString> names = archive.entries.keys();
+    for (const QString &name : names) {
+        if (!name.startsWith("customXml/item") || !name.endsWith(".xml") || name.contains("itemProps"))
+            continue;
+        QDomDocument xml;
+        if (!xml.setContent(archive.entries.value(name), QDomDocument::ParseOption::UseNamespaceProcessing))
+            continue;
+        const QDomElement root = xml.documentElement();
+        if (root.localName() != "Sources")
+            continue;
+        for (QDomElement source = root.firstChildElement(); !source.isNull(); source = source.nextSiblingElement()) {
+            if (source.localName() != "Source")
+                continue;
+            MediaFormat::Annotation citation;
+            citation.kind = MediaFormat::CitationAnnotation;
+            citation.id = 0;
+            citation.key = firstDescendant(source, "Tag").text();
+            citation.title = firstDescendant(source, "Title").text();
+            citation.date = firstDescendant(source, "Year").text();
+            const QDomElement person = firstDescendant(source, "Person");
+            const QString first = firstDescendant(person, "First").text();
+            const QString last = firstDescendant(person, "Last").text();
+            citation.author = (first + " " + last).trimmed();
+            if (!citation.author.isEmpty() && !citation.date.isEmpty())
+                citation.text = "(" + citation.author + ", " + citation.date + ")";
+            if (!citation.key.isEmpty())
+                sources.insert(citation.key, citation);
+        }
+    }
+    return sources;
+}
+
+bool readCitation(const QDomElement &sdt, const QHash<QString, MediaFormat::Annotation> &sources,
+                  MediaFormat::Annotation *citation) {
+    const QString instruction = descendantText(sdt, "instrText");
+    const QRegularExpression field(QStringLiteral("\\bCITATION\\s+([^\\s\\\\]+)"));
+    const QRegularExpressionMatch match = field.match(instruction);
+    if (!match.hasMatch() && firstDescendant(sdt, "citation").isNull())
+        return false;
+
+    const QString key = match.hasMatch() ? match.captured(1) : QString();
+    *citation = sources.value(key);
+    citation->kind = MediaFormat::CitationAnnotation;
+    citation->id = 0;
+    citation->key = key;
+    const QString visible = descendantText(sdt, "t").trimmed();
+    if (!visible.isEmpty())
+        citation->text = visible;
+    if (citation->text.isEmpty())
+        citation->text = key.isEmpty() ? QStringLiteral("(citation)") : "(" + key + ")";
+    return !key.isEmpty() || !visible.isEmpty();
+}
+
 QString boolAttribute(const QDomElement &element) {
     const QString value = element.attribute("w:val", element.attribute("val"));
     return (value.isEmpty() || value == "1" || value == "true" || value == "on") ? QStringLiteral("yes") : QString();
@@ -708,7 +845,8 @@ int referenceId(const QDomElement &run, const QString &name) {
 QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString> &imageResources, const QHash<QString, QSize> &imageSizes,
                       const QHash<QString, QString> &relationshipTargets, const QHash<QString, bool> &orderedByNumLevel,
                       const QHash<QString, QChar> &movieMarkers, const QHash<int, MediaFormat::Annotation> &comments,
-                      const QHash<int, MediaFormat::Annotation> &footnotes, bool *listItem, bool *orderedList, int *listLevel) {
+                      const QHash<int, MediaFormat::Annotation> &footnotes, const QHash<QString, MediaFormat::Annotation> &sources,
+                      bool *listItem, bool *orderedList, int *listLevel) {
     *listItem = false;
     *orderedList = false;
     *listLevel = 0;
@@ -790,6 +928,19 @@ QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString
                 if (range.value())
                     commentAnchors[range.key()] += runText;
             content += readRun(child, imageResources, imageSizes, movieMarkers);
+        } else if (child.localName() == "oMath" || child.localName() == "oMathPara") {
+            const QString equation = descendantText(child, "t").trimmed();
+            if (!equation.isEmpty()) {
+                MediaFormat::Annotation annotation;
+                annotation.kind = MediaFormat::EquationAnnotation;
+                annotation.id = 0;
+                annotation.text = equation;
+                content += MediaFormat::annotationMarker(annotation);
+            }
+        } else if (child.localName() == "sdt") {
+            MediaFormat::Annotation citation;
+            if (readCitation(child, sources, &citation))
+                content += MediaFormat::annotationMarker(citation);
         } else if (child.localName() == "hyperlink") {
             QString linked;
             for (QDomElement run = child.firstChildElement(); !run.isNull(); run = run.nextSiblingElement()) {
@@ -977,6 +1128,7 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
         archive.entries.value("word/comments.xml"), MediaFormat::CommentAnnotation, QStringLiteral("comment"));
     const QHash<int, MediaFormat::Annotation> footnotes = readAnnotations(
         archive.entries.value("word/footnotes.xml"), MediaFormat::FootnoteAnnotation, QStringLiteral("footnote"));
+    const QHash<QString, MediaFormat::Annotation> sources = bibliographySources(archive);
 
     QHash<QString, QString> imageResources;
     QHash<QString, QSize> imageSizes;
@@ -1043,7 +1195,7 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
     for (QDomElement child = body.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
         if (child.localName() == "p") {
             HtmlBodyItem item;
-            item.html = readParagraph(child, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, comments, footnotes,
+            item.html = readParagraph(child, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, comments, footnotes, sources,
                                       &item.listItem, &item.ordered, &item.level);
             items.append(item);
         } else if (child.localName() == "tbl") {
@@ -1060,7 +1212,7 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
                         if (paragraph.localName() == "p") {
                             bool listItem = false, ordered = false;
                             int listLevel = 0;
-                            tableHtml += readParagraph(paragraph, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, comments, footnotes,
+                            tableHtml += readParagraph(paragraph, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, comments, footnotes, sources,
                                                        &listItem, &ordered, &listLevel);
                         }
                     }
@@ -1166,6 +1318,13 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         context.files.insert("word/comments.xml", commentsXml(context.comments).toUtf8());
     if (!context.footnotes.isEmpty())
         context.files.insert("word/footnotes.xml", footnotesXml(context.footnotes).toUtf8());
+    if (!context.citations.isEmpty()) {
+        context.files.insert("customXml/item1.xml", sourcesXml(context.citations).toUtf8());
+        context.files.insert("customXml/itemProps1.xml", R"XML(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<ds:datastoreItem ds:itemID="{6C3C8F83-6B69-4C93-8D8B-88E5D5C31801}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"/></ds:schemaRefs></ds:datastoreItem>)XML");
+        context.files.insert("customXml/_rels/item1.xml.rels", R"XML(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps1.xml"/></Relationships>)XML");
+    }
 
     QString overrides =
         "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
@@ -1186,6 +1345,8 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         overrides += "<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>";
     if (!context.footnotes.isEmpty())
         overrides += "<Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>";
+    if (!context.citations.isEmpty())
+        overrides += "<Override PartName=\"/customXml/itemProps1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.customXmlProperties+xml\"/>";
     context.files.insert("[Content_Types].xml", ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" + overrides + "</Types>").toUtf8());
 
     context.files.insert("_rels/.rels", R"XML(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1198,6 +1359,8 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         documentRelationships += "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"comments.xml\"/>";
     if (!context.footnotes.isEmpty())
         documentRelationships += "<Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes\" Target=\"footnotes.xml\"/>";
+    if (!context.citations.isEmpty())
+        documentRelationships += "<Relationship Id=\"rId5\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"../customXml/item1.xml\"/>";
     documentRelationships += context.relationships;
     context.files.insert("word/_rels/document.xml.rels", ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" + documentRelationships + "</Relationships>").toUtf8());
 

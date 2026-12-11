@@ -41,6 +41,18 @@ int lines(const QString &path) {
     return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
 }
 
+QVector<QTextCharFormat> annotationFormats(QTextDocument *document) {
+    QVector<QTextCharFormat> formats;
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (fragment.isValid() && fragment.charFormat().objectType() == MediaFormat::AnnotationObjectType)
+                formats.append(fragment.charFormat());
+        }
+    }
+    return formats;
+}
+
 // The window's item with this objectName. What a Repeater, ListView or Loader
 // makes isn't a QObject child of the window, so findChild never finds it; walk
 // the items instead. Popups aren't items: find those with findChild.
@@ -225,6 +237,101 @@ private slots:
         QVERIFY(loaded.images.contains("ixel-image://1"));
         QVERIFY(loaded.html.contains("width=\"12\""));
         QVERIFY(loaded.html.contains("height=\"9\""));
+    }
+
+    void backendInsertsCitationsAndEquations() {
+        Backend backend;
+        backend.document()->setPlainText("Evidence ");
+        const int end = backend.document()->characterCount() - 1;
+        backend.updateCursor(end, end, end);
+
+        QVERIFY2(backend.insertCitation("Ada Lovelace", "Notes on the Analytical Engine", "1843", ""), qPrintable(backend.statusMessage()));
+        QVERIFY2(backend.insertEquation("E = mc² & α < β"), qPrintable(backend.statusMessage()));
+        QVERIFY(!backend.insertCitation("Ada Lovelace", "", "1843", ""));
+        QVERIFY(!backend.insertEquation("  "));
+        QCOMPARE(backend.document()->toRawText().count(QChar(MediaFormat::ObjectReplacement)), 2);
+
+        const QVector<QTextCharFormat> formats = annotationFormats(backend.document());
+        QCOMPARE(formats.size(), 2);
+        const QTextCharFormat citation = formats.at(0);
+        QCOMPARE(citation.property(MediaFormat::AnnotationKindProperty).toInt(), MediaFormat::CitationAnnotation);
+        QCOMPARE(citation.property(MediaFormat::AnnotationAuthorProperty).toString(), QString("Ada Lovelace"));
+        QCOMPARE(citation.property(MediaFormat::AnnotationTitleProperty).toString(), QString("Notes on the Analytical Engine"));
+        QCOMPARE(citation.property(MediaFormat::AnnotationDateProperty).toString(), QString("1843"));
+        QCOMPARE(citation.property(MediaFormat::AnnotationKeyProperty).toString(), QString("lovelace1843"));
+        QCOMPARE(citation.property(MediaFormat::AnnotationTextProperty).toString(), QString("(Ada Lovelace, 1843)"));
+        QCOMPARE(AnnotationObject::displayText(citation), QString("(Ada Lovelace, 1843)"));
+
+        const QTextCharFormat equation = formats.at(1);
+        QCOMPARE(equation.property(MediaFormat::AnnotationKindProperty).toInt(), MediaFormat::EquationAnnotation);
+        QCOMPARE(equation.property(MediaFormat::AnnotationTextProperty).toString(), QString("E = mc² & α < β"));
+        QCOMPARE(AnnotationObject::displayText(equation), QString("E = mc² & α < β"));
+    }
+
+    void docxWritesAndReadsCitationsAndEquations() {
+        QTemporaryDir dir;
+        Backend backend;
+        backend.document()->setPlainText("Evidence ");
+        const int end = backend.document()->characterCount() - 1;
+        backend.updateCursor(end, end, end);
+        const QString author = QString::fromUtf8("Åsa & \"Borg\"");
+        const QString title = QString::fromUtf8("Unicode <Science> & \"π\"");
+        const QString equationText = QString::fromUtf8("α² + β² = γ² & x < 3");
+        QVERIFY(backend.insertCitation(author, title, "2024", "Key 42"));
+        QVERIFY(backend.insertEquation(equationText));
+
+        const QString path = dir.filePath("semantic.docx");
+        QString error;
+        QVERIFY2(DocumentIO::writeDocx(backend.document(), path, &error), qPrintable(error));
+        ZipUtils::Archive archive;
+        QVERIFY2(ZipUtils::readArchive(path, &archive, &error), qPrintable(error));
+        const QString documentXml = QString::fromUtf8(archive.entries.value("word/document.xml"));
+        QVERIFY(documentXml.contains("<m:oMath>"));
+        QVERIFY(documentXml.contains("<m:t xml:space=\"preserve\">α² + β² = γ² &amp; x &lt; 3</m:t>"));
+        QVERIFY(documentXml.contains("<w:citation/>"));
+        QVERIFY(documentXml.contains(" CITATION key-42 \\l 1033 "));
+        QVERIFY(documentXml.contains("<w:fldChar w:fldCharType=\"begin\"/>"));
+        QVERIFY(!documentXml.contains("[Video:"));
+
+        const QString sourcesXml = QString::fromUtf8(archive.entries.value("customXml/item1.xml"));
+        QVERIFY(sourcesXml.contains("<b:Tag>key-42</b:Tag>"));
+        QVERIFY(sourcesXml.contains("<b:Title>Unicode &lt;Science&gt; &amp; &quot;π&quot;</b:Title>"));
+        QVERIFY(sourcesXml.contains("<b:Year>2024</b:Year>"));
+        QVERIFY(archive.entries.contains("customXml/itemProps1.xml"));
+        QVERIFY(archive.entries.contains("customXml/_rels/item1.xml.rels"));
+        QVERIFY(QString::fromUtf8(archive.entries.value("[Content_Types].xml")).contains("customXmlProperties"));
+        QVERIFY(QString::fromUtf8(archive.entries.value("word/_rels/document.xml.rels")).contains("relationships/customXml"));
+
+        DocumentIO::LoadedDocument loaded;
+        QVERIFY2(DocumentIO::readDocx(path, &loaded, &error), qPrintable(error));
+        QTextDocument materialized;
+        materialized.setHtml(loaded.html);
+        QCOMPARE(MediaFormat::restoreAnnotationObjects(&materialized), 2);
+        const QVector<QTextCharFormat> materializedFormats = annotationFormats(&materialized);
+        QCOMPARE(materializedFormats.size(), 2);
+        QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationKindProperty).toInt(), MediaFormat::CitationAnnotation);
+        QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationKeyProperty).toString(), QString("key-42"));
+        QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationAuthorProperty).toString(), author);
+        QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationTitleProperty).toString(), title);
+        QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationDateProperty).toString(), QString("2024"));
+        QCOMPARE(materializedFormats.at(0).property(MediaFormat::AnnotationTextProperty).toString(), "(" + author + ", 2024)");
+        QCOMPARE(materializedFormats.at(1).property(MediaFormat::AnnotationKindProperty).toInt(), MediaFormat::EquationAnnotation);
+        QCOMPARE(materializedFormats.at(1).property(MediaFormat::AnnotationTextProperty).toString(), equationText);
+
+        Backend opened;
+        QVERIFY2(opened.openDocument(path), qPrintable(opened.statusMessage()));
+        QTRY_VERIFY_WITH_TIMEOUT(annotationFormats(opened.document()).size() == 2, 5000);
+        const QVector<QTextCharFormat> formats = annotationFormats(opened.document());
+        QCOMPARE(formats.at(0).property(MediaFormat::AnnotationKeyProperty).toString(), QString("key-42"));
+        QCOMPARE(formats.at(0).property(MediaFormat::AnnotationTitleProperty).toString(), title);
+        QCOMPARE(formats.at(1).property(MediaFormat::AnnotationTextProperty).toString(), equationText);
+
+        const QString pdf = dir.filePath("semantic.pdf");
+        VideoObject videoObject;
+        AnnotationObject annotationObject;
+        QVERIFY2(DocumentIO::exportPdf(backend.document(), pdf, MediaFormat::VideoObjectType, &videoObject,
+                                       MediaFormat::AnnotationObjectType, &annotationObject, &error), qPrintable(error));
+        QVERIFY(QFileInfo(pdf).size() > 100);
     }
 
     void backendFormatsSelections() {
@@ -1025,6 +1132,34 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        auto *citationDialog = window->findChild<QObject *>("citationDialog");
+        auto *equationDialog = window->findChild<QObject *>("equationDialog");
+        QVERIFY(citationDialog);
+        QVERIFY(equationDialog);
+        QVERIFY(QMetaObject::invokeMethod(citationDialog, "open"));
+        QTRY_VERIFY(citationDialog->property("opened").toBool());
+        QObject *citationAuthor = citationDialog->findChild<QObject *>("citationAuthor");
+        QObject *citationTitle = citationDialog->findChild<QObject *>("citationTitle");
+        QObject *citationYear = citationDialog->findChild<QObject *>("citationYear");
+        QVERIFY(citationAuthor);
+        QVERIFY(citationTitle);
+        QVERIFY(citationYear);
+        citationAuthor->setProperty("text", "Grace Hopper");
+        citationTitle->setProperty("text", "Compiling work");
+        citationYear->setProperty("text", "1952");
+        QVERIFY(QMetaObject::invokeMethod(citationDialog, "accept"));
+        QTRY_VERIFY(!citationDialog->property("opened").toBool());
+
+        QVERIFY(QMetaObject::invokeMethod(equationDialog, "open"));
+        QTRY_VERIFY(equationDialog->property("opened").toBool());
+        QObject *equationText = equationDialog->findChild<QObject *>("equationText");
+        QVERIFY(equationText);
+        equationText->setProperty("text", "x = y + 1");
+        QVERIFY(QMetaObject::invokeMethod(equationDialog, "accept"));
+        QTRY_VERIFY(!equationDialog->property("opened").toBool());
+        QCOMPARE(backend.document()->toRawText().count(QChar(MediaFormat::ObjectReplacement)), 2);
+        QCOMPARE(annotationFormats(backend.document()).size(), 2);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

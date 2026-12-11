@@ -23,6 +23,7 @@ Annotation annotationFromFormat(const QTextCharFormat &format) {
     annotation.author = format.property(AnnotationAuthorProperty).toString();
     annotation.date = format.property(AnnotationDateProperty).toString();
     annotation.key = format.property(AnnotationKeyProperty).toString();
+    annotation.title = format.property(AnnotationTitleProperty).toString();
     return annotation;
 }
 
@@ -38,6 +39,8 @@ QTextCharFormat annotationFormat(const Annotation &annotation) {
         format.setProperty(AnnotationDateProperty, annotation.date);
     if (!annotation.key.isEmpty())
         format.setProperty(AnnotationKeyProperty, annotation.key);
+    if (!annotation.title.isEmpty())
+        format.setProperty(AnnotationTitleProperty, annotation.title);
     return format;
 }
 
@@ -52,6 +55,8 @@ QString annotationMarker(const Annotation &annotation) {
         json.insert(QStringLiteral("date"), annotation.date);
     if (!annotation.key.isEmpty())
         json.insert(QStringLiteral("key"), annotation.key);
+    if (!annotation.title.isEmpty())
+        json.insert(QStringLiteral("title"), annotation.title);
     const QByteArray payload = QJsonDocument(json).toJson(QJsonDocument::Compact)
         .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
     return QChar(MarkerBegin) + MarkerPrefix + QString::fromLatin1(payload) + QChar(MarkerEnd);
@@ -73,8 +78,8 @@ bool annotationFromMarker(const QString &marker, Annotation *annotation) {
     const QJsonObject json = document.object();
     const int kind = json.value(QStringLiteral("kind")).toInt();
     const int id = json.value(QStringLiteral("id")).toInt();
-    const bool validKind = kind == CommentAnnotation || kind == FootnoteAnnotation;
-    const bool validId = kind == CommentAnnotation ? id >= 0 : id > 0;
+    const bool validKind = kind == CommentAnnotation || kind == FootnoteAnnotation || kind == CitationAnnotation || kind == EquationAnnotation;
+    const bool validId = kind == FootnoteAnnotation ? id > 0 : id >= 0;
     if (!validKind || !validId)
         return false;
     annotation->kind = kind;
@@ -83,6 +88,7 @@ bool annotationFromMarker(const QString &marker, Annotation *annotation) {
     annotation->author = json.value(QStringLiteral("author")).toString();
     annotation->date = json.value(QStringLiteral("date")).toString();
     annotation->key = json.value(QStringLiteral("key")).toString();
+    annotation->title = json.value(QStringLiteral("title")).toString();
     return true;
 }
 
