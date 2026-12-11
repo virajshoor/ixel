@@ -1,6 +1,7 @@
 #include "documentio.h"
 
 #include "mediaformat.h"
+#include "revisionformat.h"
 #include "ziputils.h"
 
 #include <QAbstractTextDocumentLayout>
@@ -176,8 +177,9 @@ QString imageRun(DocxWriteContext *context, QTextDocument *document, const QText
            "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>";
 }
 
-QString textRun(const QTextCharFormat &format, const QString &text) {
+QString textRun(const QTextCharFormat &format, const QString &text, bool deleted = false) {
     const QString properties = runProperties(format);
+    const QString textElement = deleted ? QStringLiteral("w:delText") : QStringLiteral("w:t");
     QString runContent;
     for (int i = 0; i < text.size(); ++i) {
         const QChar c = text[i];
@@ -193,12 +195,23 @@ QString textRun(const QTextCharFormat &format, const QString &text) {
         while (end < text.size() && text[end] != '\t' && text[end] != QChar(0x2028) && text[end] != '\n')
             ++end;
         const QString piece = text.mid(i, end - i);
-        runContent += "<w:t xml:space=\"preserve\">" + xmlEscape(piece) + "</w:t>";
+        runContent += "<" + textElement + " xml:space=\"preserve\">" + xmlEscape(piece) + "</" + textElement + ">";
         i = end - 1;
     }
     if (runContent.isEmpty())
         return {};
     return "<w:r>" + properties + runContent + "</w:r>";
+}
+
+QString revisionWrapper(const QTextCharFormat &format, const QString &run) {
+    const int type = format.property(RevisionFormat::TypeProperty).toInt();
+    if (type != RevisionFormat::Insertion && type != RevisionFormat::Deletion)
+        return run;
+    const QString name = type == RevisionFormat::Insertion ? QStringLiteral("w:ins") : QStringLiteral("w:del");
+    const QString id = QString::number(format.property(RevisionFormat::IdProperty).toInt());
+    const QString author = xmlEscape(format.property(RevisionFormat::AuthorProperty).toString());
+    const QString date = xmlEscape(format.property(RevisionFormat::DateProperty).toString());
+    return "<" + name + " w:id=\"" + id + "\" w:author=\"" + author + "\" w:date=\"" + date + "\">" + run + "</" + name + ">";
 }
 
 QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const QTextBlock &block) {
@@ -248,12 +261,15 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
             runs += textRun(format, QStringLiteral("[Video: %1]").arg(title));
             continue;
         }
-        QString run = textRun(format, fragment.text());
+        const int revisionType = format.property(RevisionFormat::TypeProperty).toInt();
+        QString run = textRun(format, fragment.text(), revisionType == RevisionFormat::Deletion);
         if (!run.isEmpty() && format.isAnchor() && !format.anchorHref().isEmpty()) {
             const QString relationship = "rId" + QString::number(context->relationshipIndex++);
             context->relationships += "<Relationship Id=\"" + relationship + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"" + xmlEscape(format.anchorHref()) + "\" TargetMode=\"External\"/>";
             run = "<w:hyperlink r:id=\"" + relationship + "\">" + run + "</w:hyperlink>";
         }
+        if (!run.isEmpty())
+            run = revisionWrapper(format, run);
         runs += run;
     }
 

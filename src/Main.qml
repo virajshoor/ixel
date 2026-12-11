@@ -209,6 +209,11 @@ ApplicationWindow {
                         text: qsTr("Format")
                         onClicked: formatMenu.popup()
                     }
+                    ToolButton {
+                        objectName: "reviewMenuButton"
+                        text: qsTr("Review")
+                        onClicked: reviewMenu.popup()
+                    }
                 }
 
                 Rectangle {
@@ -745,6 +750,13 @@ ApplicationWindow {
                     }
                     Item { Layout.fillWidth: true }
                     Label {
+                        objectName: "trackingState"
+                        visible: backend.trackChanges
+                        text: qsTr("Tracking changes")
+                        font.pixelSize: 11
+                        color: theme.accent
+                    }
+                    Label {
                         text: qsTr("A4 print layout")
                         font.pixelSize: 11
                         color: win.muted
@@ -854,6 +866,43 @@ ApplicationWindow {
         }
         MenuItem { text: qsTr("Clear formatting"); onTriggered: backend.clearFormatting() }
         MenuItem { text: qsTr("Print…"); onTriggered: backend.printDocument() }
+    }
+
+    Menu {
+        id: reviewMenu
+        MenuItem {
+            objectName: "trackChangesItem"
+            text: qsTr("Track changes")
+            checkable: true
+            checked: backend.trackChanges
+            onTriggered: backend.setTrackChanges(!backend.trackChanges)
+        }
+        MenuSeparator {}
+        MenuItem {
+            objectName: "acceptChangeItem"
+            text: qsTr("Accept change")
+            enabled: backend.revisionAtCursor
+            onTriggered: backend.acceptChangeAtCursor()
+        }
+        MenuItem {
+            objectName: "rejectChangeItem"
+            text: qsTr("Reject change")
+            enabled: backend.revisionAtCursor
+            onTriggered: backend.rejectChangeAtCursor()
+        }
+        MenuSeparator {}
+        MenuItem {
+            objectName: "acceptAllChangesItem"
+            text: qsTr("Accept all changes")
+            enabled: backend.revisionCount > 0
+            onTriggered: backend.acceptAllChanges()
+        }
+        MenuItem {
+            objectName: "rejectAllChangesItem"
+            text: qsTr("Reject all changes")
+            enabled: backend.revisionCount > 0
+            onTriggered: backend.rejectAllChanges()
+        }
     }
 
     Dialog {

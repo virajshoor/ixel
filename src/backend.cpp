@@ -2,6 +2,7 @@
 
 #include "documentio.h"
 #include "mailmerge.h"
+#include "revisionformat.h"
 
 #include <QClipboard>
 #include <QFileInfo>
@@ -22,6 +23,107 @@
 #include <memory>
 #include <QDateTime>
 #include <QLocale>
+#include <QTextFragment>
+
+namespace {
+
+struct TextPart {
+    int position = 0;
+    int length = 0;
+    QTextCharFormat format;
+};
+
+QList<TextPart> textPartsInRange(QTextDocument *document, int position, int length) {
+    QList<TextPart> parts;
+    if (!document || length <= 0)
+        return parts;
+    const int end = qMin(position + length, document->characterCount());
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        if (block.position() + block.length() < position)
+            continue;
+        if (block.position() >= end)
+            break;
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid())
+                continue;
+            const int fragmentEnd = fragment.position() + fragment.length();
+            const int start = qMax(position, fragment.position());
+            const int stop = qMin(end, fragmentEnd);
+            if (start < stop)
+                parts.append({start, stop - start, fragment.charFormat()});
+        }
+    }
+    return parts;
+}
+
+void setFormatRange(QTextDocument *document, int position, int length, const QTextCharFormat &format) {
+    QTextCursor cursor(document);
+    cursor.setPosition(position);
+    cursor.setPosition(position + length, QTextCursor::KeepAnchor);
+    cursor.beginEditBlock();
+    cursor.setCharFormat(format);
+    cursor.endEditBlock();
+}
+
+void rememberVisualProperties(QTextCharFormat *format) {
+    if (format->hasProperty(RevisionFormat::TypeProperty))
+        return;
+    const bool hadForeground = format->hasProperty(QTextFormat::ForegroundBrush);
+    format->setProperty(RevisionFormat::HadForegroundProperty, hadForeground);
+    if (hadForeground)
+        format->setProperty(RevisionFormat::OriginalForegroundProperty, format->property(QTextFormat::ForegroundBrush));
+    const bool hadUnderline = format->hasProperty(QTextFormat::TextUnderlineStyle);
+    format->setProperty(RevisionFormat::HadUnderlineProperty, hadUnderline);
+    if (hadUnderline)
+        format->setProperty(RevisionFormat::OriginalUnderlineProperty, format->property(QTextFormat::TextUnderlineStyle));
+    const bool hadStrikeOut = format->hasProperty(QTextFormat::FontStrikeOut);
+    format->setProperty(RevisionFormat::HadStrikeOutProperty, hadStrikeOut);
+    if (hadStrikeOut)
+        format->setProperty(RevisionFormat::OriginalStrikeOutProperty, format->property(QTextFormat::FontStrikeOut));
+}
+
+void restoreVisualProperty(QTextCharFormat *format, int visualProperty, int hadProperty, int originalProperty) {
+    format->clearProperty(visualProperty);
+    if (format->property(hadProperty).toBool())
+        format->setProperty(visualProperty, format->property(originalProperty));
+}
+
+void clearRevisionMarkup(QTextCharFormat *format) {
+    restoreVisualProperty(format, QTextFormat::ForegroundBrush,
+                          RevisionFormat::HadForegroundProperty, RevisionFormat::OriginalForegroundProperty);
+    restoreVisualProperty(format, QTextFormat::TextUnderlineStyle,
+                          RevisionFormat::HadUnderlineProperty, RevisionFormat::OriginalUnderlineProperty);
+    restoreVisualProperty(format, QTextFormat::FontStrikeOut,
+                          RevisionFormat::HadStrikeOutProperty, RevisionFormat::OriginalStrikeOutProperty);
+    for (int property = RevisionFormat::TypeProperty; property <= RevisionFormat::OriginalStrikeOutProperty; ++property)
+        format->clearProperty(property);
+}
+
+QTextCharFormat revisionFormat(QTextCharFormat format, int type, int revisionId, const QString &author, const QString &date) {
+    rememberVisualProperties(&format);
+    format.setProperty(RevisionFormat::TypeProperty, type);
+    format.setProperty(RevisionFormat::IdProperty, revisionId);
+    format.setProperty(RevisionFormat::AuthorProperty, author);
+    format.setProperty(RevisionFormat::DateProperty, date);
+    format.setForeground(QBrush(QColor(type == RevisionFormat::Insertion ? "#047857" : "#dc2626")));
+    if (type == RevisionFormat::Insertion)
+        format.setFontUnderline(true);
+    else
+        format.setFontStrikeOut(true);
+    return format;
+}
+
+QString revisionAuthor() {
+    const QString user = qEnvironmentVariable("USER").isEmpty() ? qEnvironmentVariable("USERNAME") : qEnvironmentVariable("USER");
+    return user.isEmpty() ? QStringLiteral("Ixel") : user;
+}
+
+QString revisionDate() {
+    return QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+}
+
+} // namespace
 
 Backend::Backend(QObject *parent) : QObject(parent) {
     m_document = new QTextDocument(this);
@@ -30,6 +132,7 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     m_document->documentLayout()->registerHandler(MediaFormat::VideoObjectType, &m_videoObject);
     m_document->documentLayout()->registerHandler(MediaFormat::AnnotationObjectType, &m_annotationObject);
 
+    connect(m_document, &QTextDocument::contentsChange, this, &Backend::handleContentsChange);
     connect(m_document, &QTextDocument::modificationChanged, this, [this](bool) { emit dirtyChanged(); });
     connect(m_document, &QTextDocument::contentsChanged, this, [this] {
         ++m_contentRevision;
@@ -38,6 +141,7 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     });
     connect(m_document, &QTextDocument::undoAvailable, this, [this](bool) { emit undoRedoChanged(); });
     connect(m_document, &QTextDocument::redoAvailable, this, [this](bool) { emit undoRedoChanged(); });
+    resetTrackedSnapshot();
 
     m_statsTimer.setSingleShot(true);
     m_statsTimer.setInterval(120);
@@ -66,6 +170,202 @@ QString Backend::normalizedPath(const QString &pathOrUrl) {
     return pathOrUrl;
 }
 
+void Backend::resetTrackedSnapshot() {
+    m_trackedRawText = m_document->toRawText();
+    refreshRevisionRanges();
+}
+
+QList<Backend::RevisionRange> Backend::scanRevisionRanges() const {
+    QList<RevisionRange> ranges;
+    for (QTextBlock block = m_document->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid())
+                continue;
+            const int type = fragment.charFormat().property(RevisionFormat::TypeProperty).toInt();
+            if (type != RevisionFormat::Insertion && type != RevisionFormat::Deletion)
+                continue;
+            const int end = fragment.position() + fragment.length();
+            if (!ranges.isEmpty() && ranges.last().type == type && ranges.last().end == fragment.position())
+                ranges.last().end = end;
+            else
+                ranges.append({type, fragment.position(), end});
+        }
+    }
+    return ranges;
+}
+
+void Backend::refreshRevisionRanges() {
+    const int oldCount = m_revisionRanges.size();
+    m_revisionRanges = scanRevisionRanges();
+    if (m_revisionRanges.size() != oldCount)
+        emit revisionCountChanged();
+    refreshRevisionAtCursor();
+}
+
+bool Backend::revisionRangeAtCursor(RevisionRange *result) const {
+    const int selectionStart = qMin(m_selectionStart, m_selectionEnd);
+    const int selectionEnd = qMax(m_selectionStart, m_selectionEnd);
+    for (const RevisionRange &range : m_revisionRanges) {
+        const bool inSelection = selectionStart != selectionEnd && range.start < selectionEnd && range.end > selectionStart;
+        const bool atCursor = m_cursorPosition >= range.start && m_cursorPosition <= range.end;
+        if (inSelection || atCursor) {
+            if (result)
+                *result = range;
+            return true;
+        }
+    }
+    return false;
+}
+
+void Backend::refreshRevisionAtCursor() {
+    const bool present = revisionRangeAtCursor(nullptr);
+    if (m_revisionAtCursor == present)
+        return;
+    m_revisionAtCursor = present;
+    emit revisionAtCursorChanged();
+}
+
+int Backend::uniformRevisionType(int position, int length) const {
+    if (length <= 0)
+        return 0;
+    int covered = 0;
+    int type = 0;
+    const int end = position + length;
+    for (const RevisionRange &range : m_revisionRanges) {
+        const int overlapStart = qMax(position, range.start);
+        const int overlapEnd = qMin(end, range.end);
+        if (overlapStart >= overlapEnd)
+            continue;
+        if (type == 0)
+            type = range.type;
+        else if (type != range.type)
+            return 0;
+        covered += overlapEnd - overlapStart;
+    }
+    return covered == length ? type : 0;
+}
+
+void Backend::markInsertion(int position, int length, int revisionId) {
+    const QString author = revisionAuthor();
+    const QString date = revisionDate();
+    const QList<TextPart> parts = textPartsInRange(m_document, position, length);
+    for (const TextPart &part : parts) {
+        const QTextCharFormat format = revisionFormat(part.format, RevisionFormat::Insertion, revisionId, author, date);
+        setFormatRange(m_document, part.position, part.length, format);
+    }
+}
+
+void Backend::insertDeletion(int position, const QString &text, int revisionId) {
+    if (text.isEmpty())
+        return;
+    QTextCursor cursor(m_document);
+    cursor.setPosition(position);
+    QTextCharFormat base = cursor.charFormat();
+    clearRevisionMarkup(&base);
+    const QTextCharFormat format = revisionFormat(base, RevisionFormat::Deletion, revisionId, revisionAuthor(), revisionDate());
+    cursor.beginEditBlock();
+    cursor.insertText(text, format);
+    cursor.endEditBlock();
+}
+
+void Backend::handleContentsChange(int position, int charsRemoved, int charsAdded) {
+    if (m_revisionMutation)
+        return;
+    const QString current = m_document->toRawText();
+    if (!m_trackChanges) {
+        m_trackedRawText = current;
+        refreshRevisionRanges();
+        return;
+    }
+    if (current == m_trackedRawText)
+        return;
+
+    const QString removed = m_trackedRawText.mid(position, charsRemoved);
+    const int removedType = uniformRevisionType(position, charsRemoved);
+    const int revisionId = m_nextRevisionId++;
+    m_revisionMutation = true;
+    if (charsAdded > 0)
+        markInsertion(position, charsAdded, revisionId);
+    if (charsRemoved > 0 && removedType == 0)
+        insertDeletion(position, removed, revisionId);
+    m_revisionMutation = false;
+    resetTrackedSnapshot();
+}
+
+void Backend::setTrackChanges(bool enabled) {
+    if (m_trackChanges == enabled)
+        return;
+    m_trackChanges = enabled;
+    resetTrackedSnapshot();
+    emit trackChangesChanged();
+}
+
+bool Backend::applyRevision(const RevisionRange &range, bool accept) {
+    if (range.end <= range.start)
+        return false;
+    const bool removeText = (range.type == RevisionFormat::Insertion && !accept)
+        || (range.type == RevisionFormat::Deletion && accept);
+    m_revisionMutation = true;
+    if (removeText) {
+        QTextCursor cursor(m_document);
+        cursor.setPosition(range.start);
+        cursor.setPosition(range.end, QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+    } else {
+        const QList<TextPart> parts = textPartsInRange(m_document, range.start, range.end - range.start);
+        for (const TextPart &part : parts) {
+            QTextCharFormat format = part.format;
+            clearRevisionMarkup(&format);
+            setFormatRange(m_document, part.position, part.length, format);
+        }
+    }
+    m_revisionMutation = false;
+    resetTrackedSnapshot();
+    return true;
+}
+
+bool Backend::applyRevisionAtCursor(bool accept) {
+    RevisionRange range;
+    return revisionRangeAtCursor(&range) && applyRevision(range, accept);
+}
+
+int Backend::applyAllRevisions(bool accept) {
+    const QList<RevisionRange> ranges = m_revisionRanges;
+    int count = 0;
+    for (int i = ranges.size() - 1; i >= 0; --i)
+        count += applyRevision(ranges.at(i), accept) ? 1 : 0;
+    return count;
+}
+
+bool Backend::acceptChangeAtCursor() {
+    const bool applied = applyRevisionAtCursor(true);
+    if (applied)
+        setStatus(tr("Change accepted"));
+    return applied;
+}
+
+bool Backend::rejectChangeAtCursor() {
+    const bool applied = applyRevisionAtCursor(false);
+    if (applied)
+        setStatus(tr("Change rejected"));
+    return applied;
+}
+
+int Backend::acceptAllChanges() {
+    const int count = applyAllRevisions(true);
+    if (count)
+        setStatus(tr("Changes accepted"));
+    return count;
+}
+
+int Backend::rejectAllChanges() {
+    const int count = applyAllRevisions(false);
+    if (count)
+        setStatus(tr("Changes rejected"));
+    return count;
+}
+
 void Backend::attachDocument(QObject *quickDocument) {
     if (auto *quick = qobject_cast<QQuickTextDocument *>(quickDocument))
         quick->setTextDocument(m_document);
@@ -74,9 +374,12 @@ void Backend::attachDocument(QObject *quickDocument) {
 }
 
 void Backend::newDocument() {
+    m_revisionMutation = true;
     m_document->clear();
     m_document->clearUndoRedoStacks();
     m_document->setModified(false);
+    m_revisionMutation = false;
+    resetTrackedSnapshot();
     m_imageIndex = 1;
     setFilePath({});
     setStatus(tr("New document"));
@@ -122,6 +425,7 @@ void Backend::finishJob() {
 }
 
 void Backend::applyLoadedDocument(const QString &path, const DocumentIO::LoadedDocument &loaded) {
+    m_revisionMutation = true;
     m_document->clear();
     for (auto it = loaded.images.constBegin(); it != loaded.images.constEnd(); ++it)
         m_document->addResource(QTextDocument::ImageResource, QUrl(it.key()), it.value());
@@ -134,6 +438,8 @@ void Backend::applyLoadedDocument(const QString &path, const DocumentIO::LoadedD
         m_document->setHtml(loaded.html);
     m_document->clearUndoRedoStacks();
     m_document->setModified(false);
+    m_revisionMutation = false;
+    resetTrackedSnapshot();
     m_contentRevision = 0;
     setFilePath(QFileInfo(path).absoluteFilePath());
     setStatus(tr("Opened"));
@@ -322,16 +628,23 @@ void Backend::updateCursor(int position, int selectionStart, int selectionEnd) {
     m_cursorPosition = position;
     m_selectionStart = selectionStart;
     m_selectionEnd = selectionEnd;
+    refreshRevisionAtCursor();
     refreshFormat();
 }
 
 void Backend::undo() {
+    m_revisionMutation = true;
     m_document->undo();
+    m_revisionMutation = false;
+    resetTrackedSnapshot();
     refreshFormat();
 }
 
 void Backend::redo() {
+    m_revisionMutation = true;
     m_document->redo();
+    m_revisionMutation = false;
+    resetTrackedSnapshot();
     refreshFormat();
 }
 
