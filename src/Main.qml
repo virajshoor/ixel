@@ -802,6 +802,10 @@ ApplicationWindow {
             onTriggered: footnoteDialog.open()
         }
         MenuItem {
+            text: qsTr("Endnote…")
+            onTriggered: endnoteDialog.open()
+        }
+        MenuItem {
             text: qsTr("Citation…")
             onTriggered: citationDialog.open()
         }
@@ -1102,6 +1106,41 @@ ApplicationWindow {
             Label { text: qsTr("Footnote") }
             TextArea {
                 id: footnoteText
+                implicitWidth: 360
+                implicitHeight: 110
+                wrapMode: TextEdit.Wrap
+            }
+        }
+    }
+
+    Dialog {
+        id: endnoteDialog
+        objectName: "endnoteDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Insert endnote")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        onOpened: {
+            endnoteText.text = ""
+            endnoteText.forceActiveFocus()
+        }
+        onAccepted: backend.insertEndnote(endnoteText.text)
+
+        GridLayout {
+            columns: 2
+            rowSpacing: 12
+            columnSpacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label { text: qsTr("Endnote") }
+            TextArea {
+                id: endnoteText
                 implicitWidth: 360
                 implicitHeight: 110
                 wrapMode: TextEdit.Wrap

@@ -383,6 +383,8 @@ private slots:
         QCOMPARE(backend.statusMessage(), QString("Enter comment text"));
         QVERIFY(!backend.insertFootnote(" "));
         QCOMPARE(backend.statusMessage(), QString("Enter footnote text"));
+        QVERIFY(!backend.insertEndnote(" "));
+        QCOMPARE(backend.statusMessage(), QString("Enter endnote text"));
 
         backend.updateCursor(11, 6, 11);
         QVERIFY2(backend.insertComment("Needs citation", "Ada"), qPrintable(backend.statusMessage()));
@@ -425,6 +427,33 @@ private slots:
             }
         }
         QCOMPARE(visibleNotes, QStringList({"1", "2"}));
+
+        QVERIFY2(backend.insertEndnote("Final note"), qPrintable(backend.statusMessage()));
+        QCOMPARE(backend.statusMessage(), QString("Endnote inserted"));
+        const QList<MediaFormat::Annotation> endnotes = annotationsInDocument(backend.document(), MediaFormat::EndnoteAnnotation);
+        QCOMPARE(endnotes.size(), 1);
+        QCOMPARE(endnotes.at(0).kind, MediaFormat::EndnoteAnnotation);
+        QCOMPARE(endnotes.at(0).id, 1);
+        QCOMPARE(endnotes.at(0).text, QString("Final note"));
+
+        Backend endnoteOrdering;
+        endnoteOrdering.document()->setPlainText("ab");
+        const int endnoteEnd = endnoteOrdering.document()->characterCount() - 1;
+        endnoteOrdering.updateCursor(endnoteEnd, endnoteEnd, endnoteEnd);
+        QVERIFY(endnoteOrdering.insertEndnote("later endnote"));
+        endnoteOrdering.updateCursor(0, 0, 0);
+        QVERIFY(endnoteOrdering.insertEndnote("early endnote"));
+        QStringList visibleEndnotes;
+        for (QTextBlock block = endnoteOrdering.document()->begin(); block.isValid(); block = block.next()) {
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const QTextFragment fragment = it.fragment();
+                if (!fragment.isValid() || fragment.charFormat().objectType() != MediaFormat::AnnotationObjectType
+                    || fragment.charFormat().property(MediaFormat::AnnotationKindProperty).toInt() != MediaFormat::EndnoteAnnotation)
+                    continue;
+                visibleEndnotes << AnnotationObject::displayText(fragment.charFormat(), endnoteOrdering.document(), fragment.position());
+            }
+        }
+        QCOMPARE(visibleEndnotes, QStringList({"i", "ii"}));
 }
 
     void backendTracksDocumentEdits() {
@@ -715,6 +744,7 @@ private slots:
         const int end = backend.document()->characterCount() - 1;
         backend.updateCursor(end, end, end);
         QVERIFY(backend.insertFootnote("A useful footnote"));
+        QVERIFY(backend.insertEndnote("A useful endnote"));
 
         const QString path = dir.filePath("annotated.docx");
         QString error;
@@ -723,12 +753,14 @@ private slots:
         QVERIFY2(ZipUtils::readArchive(path, &archive, &error), qPrintable(error));
         QVERIFY(archive.entries.contains("word/comments.xml"));
         QVERIFY(archive.entries.contains("word/footnotes.xml"));
+        QVERIFY(archive.entries.contains("word/endnotes.xml"));
 
         const QString documentXml = QString::fromUtf8(archive.entries.value("word/document.xml"));
         QVERIFY(documentXml.contains("<w:commentRangeStart w:id=\"1\"/>"));
         QVERIFY(documentXml.contains("<w:commentRangeEnd w:id=\"1\"/>"));
         QVERIFY(documentXml.contains("<w:commentReference w:id=\"1\"/>"));
         QVERIFY(documentXml.contains("<w:footnoteReference w:id=\"1\"/>"));
+        QVERIFY(documentXml.contains("<w:endnoteReference w:id=\"1\"/>"));
         QVERIFY(documentXml.indexOf("<w:commentRangeStart") < documentXml.indexOf("brave"));
         QVERIFY(documentXml.indexOf("brave") < documentXml.indexOf("<w:commentRangeEnd"));
         QVERIFY(documentXml.indexOf("<w:commentRangeEnd") < documentXml.indexOf("<w:commentReference"));
@@ -747,21 +779,33 @@ private slots:
         QVERIFY(footnotesXml.contains("A useful footnote"));
         QVERIFY(footnotesXml.contains("<w:footnoteRef/>"));
 
+        const QString endnotesXml = QString::fromUtf8(archive.entries.value("word/endnotes.xml"));
+        QVERIFY(endnotesXml.contains("<w:endnote w:type=\"separator\" w:id=\"-1\">"));
+        QVERIFY(endnotesXml.contains("<w:endnote w:type=\"continuationSeparator\" w:id=\"0\">"));
+        QVERIFY(endnotesXml.contains("<w:endnote w:id=\"1\">"));
+        QVERIFY(endnotesXml.contains("A useful endnote"));
+        QVERIFY(endnotesXml.contains("<w:endnoteRef/>"));
+
         const QString relationships = QString::fromUtf8(archive.entries.value("word/_rels/document.xml.rels"));
         QVERIFY(relationships.contains("relationships/comments\" Target=\"comments.xml\""));
         QVERIFY(relationships.contains("relationships/footnotes\" Target=\"footnotes.xml\""));
+        QVERIFY(relationships.contains("relationships/endnotes\" Target=\"endnotes.xml\""));
         const QString contentTypes = QString::fromUtf8(archive.entries.value("[Content_Types].xml"));
         QVERIFY(contentTypes.contains("/word/comments.xml"));
         QVERIFY(contentTypes.contains("wordprocessingml.comments+xml"));
         QVERIFY(contentTypes.contains("/word/footnotes.xml"));
         QVERIFY(contentTypes.contains("wordprocessingml.footnotes+xml"));
+        QVERIFY(contentTypes.contains("/word/endnotes.xml"));
+        QVERIFY(contentTypes.contains("wordprocessingml.endnotes+xml"));
         const QString styles = QString::fromUtf8(archive.entries.value("word/styles.xml"));
         QVERIFY(styles.contains("w:styleId=\"CommentText\""));
         QVERIFY(styles.contains("w:styleId=\"CommentReference\""));
         QVERIFY(styles.contains("w:styleId=\"FootnoteText\""));
         QVERIFY(styles.contains("w:styleId=\"FootnoteReference\""));
+        QVERIFY(styles.contains("w:styleId=\"EndnoteText\""));
+        QVERIFY(styles.contains("w:styleId=\"EndnoteReference\""));
 
-        for (const char *part : {"word/document.xml", "word/comments.xml", "word/footnotes.xml", "word/styles.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"}) {
+        for (const char *part : {"word/document.xml", "word/comments.xml", "word/footnotes.xml", "word/endnotes.xml", "word/styles.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"}) {
             QDomDocument xml;
             const QDomDocument::ParseResult parsed = xml.setContent(archive.entries.value(QString::fromLatin1(part)), QDomDocument::ParseOption::UseNamespaceProcessing);
             QVERIFY2(parsed, qPrintable(QStringLiteral("%1: %2").arg(QString::fromLatin1(part), parsed.errorMessage)));
@@ -775,6 +819,7 @@ private slots:
         QVERIFY2(ZipUtils::readArchive(plainPath, &plainArchive, &error), qPrintable(error));
         QVERIFY(!plainArchive.entries.contains("word/comments.xml"));
         QVERIFY(!plainArchive.entries.contains("word/footnotes.xml"));
+        QVERIFY(!plainArchive.entries.contains("word/endnotes.xml"));
         QVERIFY(!QString::fromUtf8(plainArchive.entries.value("word/_rels/document.xml.rels")).contains("relationships/comments"));
         QVERIFY(!QString::fromUtf8(plainArchive.entries.value("[Content_Types].xml")).contains("wordprocessingml.comments+xml"));
     }
@@ -798,22 +843,27 @@ private slots:
         const int end = source.document()->characterCount() - 1;
         source.updateCursor(end, end, end);
         QVERIFY(source.insertFootnote("First footnote\nsecond line"));
+        QVERIFY(source.insertEndnote("Final endnote\nsecond line"));
         const QList<MediaFormat::Annotation> sourceComments = annotationsInDocument(source.document(), MediaFormat::CommentAnnotation);
         const QList<MediaFormat::Annotation> sourceFootnotes = annotationsInDocument(source.document(), MediaFormat::FootnoteAnnotation);
+        const QList<MediaFormat::Annotation> sourceEndnotes = annotationsInDocument(source.document(), MediaFormat::EndnoteAnnotation);
         QCOMPARE(sourceComments.size(), 1);
         QCOMPARE(sourceFootnotes.size(), 1);
+        QCOMPARE(sourceEndnotes.size(), 1);
 
         const QString path = dir.filePath("semantic.docx");
         QVERIFY2(source.saveDocument(path), qPrintable(source.statusMessage()));
         QTRY_COMPARE_WITH_TIMEOUT(source.statusMessage(), QString("Saved"), 5000);
         Backend opened;
         QVERIFY2(opened.openDocument(path), qPrintable(opened.statusMessage()));
-        QTRY_VERIFY_WITH_TIMEOUT(annotationsInDocument(opened.document()).size() == 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(annotationsInDocument(opened.document()).size() == 3, 5000);
 
         const QList<MediaFormat::Annotation> comments = annotationsInDocument(opened.document(), MediaFormat::CommentAnnotation);
         const QList<MediaFormat::Annotation> footnotes = annotationsInDocument(opened.document(), MediaFormat::FootnoteAnnotation);
+        const QList<MediaFormat::Annotation> endnotes = annotationsInDocument(opened.document(), MediaFormat::EndnoteAnnotation);
         QCOMPARE(comments.size(), 1);
         QCOMPARE(footnotes.size(), 1);
+        QCOMPARE(endnotes.size(), 1);
         QCOMPARE(comments.at(0).kind, MediaFormat::CommentAnnotation);
         QCOMPARE(comments.at(0).id, sourceComments.at(0).id);
         QCOMPARE(comments.at(0).text, sourceComments.at(0).text);
@@ -823,6 +873,9 @@ private slots:
         QCOMPARE(footnotes.at(0).kind, MediaFormat::FootnoteAnnotation);
         QCOMPARE(footnotes.at(0).id, sourceFootnotes.at(0).id);
         QCOMPARE(footnotes.at(0).text, sourceFootnotes.at(0).text);
+        QCOMPARE(endnotes.at(0).kind, MediaFormat::EndnoteAnnotation);
+        QCOMPARE(endnotes.at(0).id, sourceEndnotes.at(0).id);
+        QCOMPARE(endnotes.at(0).text, sourceEndnotes.at(0).text);
         QVERIFY(!opened.document()->toRawText().contains(QChar(0xe100)));
         QVERIFY(!opened.document()->toRawText().contains("IXELA1."));
         QVERIFY(opened.document()->toPlainText().contains("Hello brave"));
@@ -1283,6 +1336,9 @@ private slots:
         auto *footnoteDialog = window->findChild<QObject *>("footnoteDialog");
         QVERIFY(footnoteDialog);
         QCOMPARE(footnoteDialog->property("title").toString(), QString("Insert footnote"));
+        auto *endnoteDialog = window->findChild<QObject *>("endnoteDialog");
+        QVERIFY(endnoteDialog);
+        QCOMPARE(endnoteDialog->property("title").toString(), QString("Insert endnote"));
         auto *title = item(window->contentItem(), "documentTitle");
         QVERIFY(title);
         QCOMPARE(title->property("text").toString(), QString("Untitled"));

@@ -39,7 +39,7 @@ LibreOffice is powerful but visually dated, and Microsoft Word does not run nati
 - Hyperlink insertion and removal
 - Find, replace, and replace-all
 - CSV-driven mail merge with `{{field}}` template placeholders
-- Semantic comments with anchored ranges and footnote references
+- Semantic comments with anchored ranges plus footnote and endnote references
 - Basic citation fields with bibliography source metadata
 - Linear equation objects stored as OOXML math
 - Basic tracked insertions and deletions with accept/reject controls and DOCX round-trip metadata
@@ -63,7 +63,7 @@ LibreOffice is powerful but visually dated, and Microsoft Word does not run nati
 | `.doc` | Yes | No | Native plain-text extraction fallback; formatted conversion can use optional headless LibreOffice |
 | `.rtf`, `.odt` | Yes | No | Read through optional headless LibreOffice conversion |
 
-The DOCX writer covers formatted runs, headings, alignment, indentation, spacing, page breaks, nested numbering, tables, hyperlinks, images, comments, footnotes, basic citations, linear equations, tracked insertions/deletions, embedded-movie package data, core metadata, package relationships, and content types. The formal checker proves a bounded structural package invariant; it does not claim pixel-perfect Microsoft Word layout compatibility.
+The DOCX writer covers formatted runs, headings, alignment, indentation, spacing, page breaks, nested numbering, tables, hyperlinks, images, comments, footnotes, endnotes, basic citations, linear equations, tracked insertions/deletions, embedded-movie package data, core metadata, package relationships, and content types. The formal checker proves a bounded structural package invariant; it does not claim pixel-perfect Microsoft Word layout compatibility.
 
 ## Build and run
 
@@ -161,8 +161,8 @@ Ixel implements a practical Word-core editing surface, not every Microsoft Word 
 - x86_64 is compile- and unit-test-validated in GitHub Actions; local GUI/runtime validation was performed on ARM64.
 - Legacy `.doc` support is plain-text extraction when LibreOffice is unavailable. Formatted binary `.doc` conversion still depends on headless LibreOffice, and `.doc` writing is unsupported.
 - Embedded videos are static editor previews. DOCX output contains real movie package data and a poster image, but playback depends on the receiving application; exported PDFs remain static.
-- Comments, footnotes, citations, equations, and tracked changes are basic implementations rather than Word's full review and reference systems. Tracked changes cover insertions and deletions, not formatting changes or moves; equations are linear text objects rather than a full mathematical structure editor; citations use simple source metadata; comments do not yet support threaded replies or resolution.
-- Macros, endnotes, exact Word layout fidelity, and many advanced Word features remain absent or limited.
+- Comments, footnotes, endnotes, citations, equations, and tracked changes are basic implementations rather than Word's full review and reference systems. Tracked changes cover insertions and deletions, not formatting changes or moves; equations are linear text objects rather than a full mathematical structure editor; citations use simple source metadata; comments do not yet support threaded replies or resolution.
+- Macros, exact Word layout fidelity, and many advanced Word features remain absent or limited.
 - The DOCX checker proves bounded structural package integrity and represented semantic round trips, not pixel-perfect Microsoft Word compatibility.
 - Complex documents may round-trip with simplified formatting.
 

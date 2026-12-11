@@ -1223,6 +1223,21 @@ bool Backend::insertFootnote(const QString &text) {
     return true;
 }
 
+bool Backend::insertEndnote(const QString &text) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
+        setStatus(tr("Enter endnote text"), true);
+        return false;
+    }
+    MediaFormat::Annotation annotation;
+    annotation.kind = MediaFormat::EndnoteAnnotation;
+    annotation.id = nextAnnotationId(annotation.kind);
+    annotation.text = trimmed;
+    insertAnnotationObject(annotation);
+    setStatus(tr("Endnote inserted"));
+    return true;
+}
+
 bool Backend::insertCitation(const QString &author, const QString &title, const QString &year, const QString &key) {
     const QString cleanAuthor = author.trimmed();
     const QString cleanTitle = title.trimmed();

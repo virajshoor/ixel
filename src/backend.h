@@ -138,6 +138,7 @@ public:
     Q_INVOKABLE bool insertVideo(const QString &path);
     Q_INVOKABLE bool insertComment(const QString &text, const QString &author);
     Q_INVOKABLE bool insertFootnote(const QString &text);
+    Q_INVOKABLE bool insertEndnote(const QString &text);
     Q_INVOKABLE bool insertCitation(const QString &author, const QString &title, const QString &year, const QString &key = {});
     Q_INVOKABLE bool insertEquation(const QString &equation);
     Q_INVOKABLE bool clipboardHasMedia() const;

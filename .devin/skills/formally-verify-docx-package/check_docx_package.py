@@ -42,14 +42,17 @@ def list_block(kind, text, *, align='', indent=0, pagebreak=False, spacing=''):
 
 def write_semantic_seed(directory):
     document_xml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body><w:p><w:r><w:t>Evidence </w:t></w:r><w:del w:id="41" w:author="Åsa" w:date="2024-02-03T04:05:06Z"><w:r><w:delText xml:space="preserve">removed &amp; old</w:delText></w:r></w:del><w:ins w:id="42" w:author="Åsa" w:date="2024-02-03T04:06:07Z"><w:r><w:t xml:space="preserve">added &lt;new&gt;</w:t></w:r></w:ins><w:sdt><w:sdtPr><w:id w:val="100001"/><w:citation/></w:sdtPr><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> CITATION key-42 \\l 1033 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(Åsa &amp; "Borg", 2024)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt><m:oMath><m:r><m:t xml:space="preserve">α² + β² = γ² &amp; x &lt; 3</m:t></m:r></m:oMath></w:p><w:sectPr/></w:body></w:document>'''
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body><w:p><w:r><w:t>Evidence </w:t></w:r><w:del w:id="41" w:author="Åsa" w:date="2024-02-03T04:05:06Z"><w:r><w:delText xml:space="preserve">removed &amp; old</w:delText></w:r></w:del><w:ins w:id="42" w:author="Åsa" w:date="2024-02-03T04:06:07Z"><w:r><w:t xml:space="preserve">added &lt;new&gt;</w:t></w:r></w:ins><w:r><w:endnoteReference w:id="1"/></w:r><w:sdt><w:sdtPr><w:id w:val="100001"/><w:citation/></w:sdtPr><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> CITATION key-42 \\l 1033 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(Åsa &amp; "Borg", 2024)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt><m:oMath><m:r><m:t xml:space="preserve">α² + β² = γ² &amp; x &lt; 3</m:t></m:r></m:oMath></w:p><w:sectPr/></w:body></w:document>'''
+    endnotes_xml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:endnote><w:endnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:endnote><w:endnote w:id="1"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve">Endnote &lt;Ω&gt; &amp; "proof"</w:t></w:r></w:p></w:endnote></w:endnotes>'''
     sources_xml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <b:Sources SelectedStyle="\\APA.XSL" StyleName="APA" xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography" xmlns="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"><b:Source><b:Tag>key-42</b:Tag><b:SourceType>Book</b:SourceType><b:Author><b:Author><b:NameList><b:Person><b:Last>"Borg"</b:Last><b:First>Åsa &amp;</b:First></b:Person></b:NameList></b:Author></b:Author><b:Title>Unicode &lt;Science&gt; &amp; "π"</b:Title><b:Year>2024</b:Year><b:RefOrder>1</b:RefOrder><b:LCID>0</b:LCID></b:Source></b:Sources>'''
     seed = directory / 'semantic-seed.docx'
     with zipfile.ZipFile(seed, 'w', zipfile.ZIP_DEFLATED) as archive:
         archive.writestr('word/document.xml', document_xml)
         archive.writestr('word/_rels/document.xml.rels', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/></Relationships>''')
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/></Relationships>''')
+        archive.writestr('word/endnotes.xml', endnotes_xml)
         archive.writestr('customXml/item1.xml', sources_xml)
         archive.writestr('customXml/itemProps1.xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <ds:datastoreItem ds:itemID="{6C3C8F83-6B69-4C93-8D8B-88E5D5C31801}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"/></ds:schemaRefs></ds:datastoreItem>''')
@@ -279,11 +282,15 @@ def check_package(path, *, semantic=False):
                 assert element.attrib.get(f'{W}author'), f'revision {revision_id} without author'
                 assert element.attrib.get(f'{W}date'), f'revision {revision_id} without date'
             settings = archive.read('word/settings.xml').decode('utf-8') if 'word/settings.xml' in name_set else ''
+            endnotes = archive.read('word/endnotes.xml').decode('utf-8') if 'word/endnotes.xml' in name_set else ''
             coverage = {
                 'equations': '<m:oMath>' in xml and 'α² + β² = γ² &amp; x &lt; 3' in xml,
                 'citation_fields': '<w:citation/>' in xml and ' CITATION key-42 \\l 1033 ' in xml,
                 'bibliography_sources': '<b:Tag>key-42</b:Tag>' in sources and '<b:Year>2024</b:Year>' in sources,
                 'customXml_relationships': 'relationships/customXml' in relationships and 'customXml/itemProps1.xml' in overrides,
+                'endnote_references': '<w:endnoteReference w:id=' in xml,
+                'endnote_parts': '<w:endnote w:id=' in endnotes and 'Endnote &lt;Ω&gt; &amp; &quot;proof&quot;' in endnotes,
+                'endnote_relationships': 'relationships/endnotes' in relationships and 'word/endnotes.xml' in overrides,
                 'semantic_unicode_escaping': 'Åsa' in xml and '&quot;Borg&quot;' in xml,
                 'tracked_insertions': '<w:ins ' in xml and '<w:t xml:space="preserve">added &lt;new&gt;</w:t>' in xml,
                 'tracked_deletions': '<w:del ' in xml and '<w:delText xml:space="preserve">removed &amp; old</w:delText>' in xml,

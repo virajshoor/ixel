@@ -157,9 +157,11 @@ struct DocxWriteContext {
     QString relationships;
     QList<MediaFormat::Annotation> comments;
     QList<MediaFormat::Annotation> footnotes;
+    QList<MediaFormat::Annotation> endnotes;
     QList<MediaFormat::Annotation> citations;
     QSet<int> commentIds;
     QSet<int> footnoteIds;
+    QSet<int> endnoteIds;
     QHash<QString, int> citationIndexes;
     int imageIndex = 1;
     int sdtIndex = 1;
@@ -331,6 +333,10 @@ QString footnoteReferenceXml(int id) {
     return "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"" + QString::number(id) + "\"/></w:r>";
 }
 
+QString endnoteReferenceXml(int id) {
+    return "<w:r><w:rPr><w:rStyle w:val=\"EndnoteReference\"/></w:rPr><w:endnoteReference w:id=\"" + QString::number(id) + "\"/></w:r>";
+}
+
 QString equationMath(const MediaFormat::Annotation &equationAnnotation) {
     const QString equation = equationAnnotation.text.trimmed();
     if (equation.isEmpty())
@@ -462,6 +468,12 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
                 context->footnotes.append(annotation);
             }
             annotationEvents[objectPosition] << footnoteReferenceXml(annotation.id);
+        } else if (annotation.kind == MediaFormat::EndnoteAnnotation && annotation.id > 0) {
+            if (!context->endnoteIds.contains(annotation.id)) {
+                context->endnoteIds.insert(annotation.id);
+                context->endnotes.append(annotation);
+            }
+            annotationEvents[objectPosition] << endnoteReferenceXml(annotation.id);
         }
     }
 
@@ -507,7 +519,7 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
                 continue;
             }
             const bool serializedReference = (annotation.kind == MediaFormat::CommentAnnotation && annotation.id >= 0)
-                || (annotation.kind == MediaFormat::FootnoteAnnotation && annotation.id > 0);
+                || ((annotation.kind == MediaFormat::FootnoteAnnotation || annotation.kind == MediaFormat::EndnoteAnnotation) && annotation.id > 0);
             if (!serializedReference)
                 runs += textRun(format, annotation.text.isEmpty() ? QStringLiteral("note") : annotation.text);
             continue;
@@ -599,6 +611,8 @@ QString stylesXml() {
   <w:style w:type="character" w:styleId="CommentReference"><w:name w:val="comment reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>
   <w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="EndnoteText"><w:name w:val="endnote text"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>
+  <w:style w:type="character" w:styleId="EndnoteReference"><w:name w:val="endnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
 </w:styles>)XML";
 }
 
@@ -635,6 +649,19 @@ QString footnotesXml(const QList<MediaFormat::Annotation> &footnotes) {
             + textRun(QTextCharFormat(), footnote.text) + "</w:p></w:footnote>";
     }
     return xml + "</w:footnotes>";
+}
+
+QString endnotesXml(const QList<MediaFormat::Annotation> &endnotes) {
+    QString xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<w:endnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+        "<w:endnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>"
+        "<w:endnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:endnote>";
+    for (const MediaFormat::Annotation &endnote : endnotes) {
+        xml += "<w:endnote w:id=\"" + QString::number(endnote.id) + "\"><w:p><w:pPr><w:pStyle w:val=\"EndnoteText\"/></w:pPr>"
+            "<w:r><w:rPr><w:rStyle w:val=\"EndnoteReference\"/></w:rPr><w:endnoteRef/></w:r>"
+            + textRun(QTextCharFormat(), endnote.text) + "</w:p></w:endnote>";
+    }
+    return xml + "</w:endnotes>";
 }
 
 QString numberingXml() {
@@ -867,7 +894,7 @@ int referenceId(const QDomElement &run, const QString &name) {
 QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString> &imageResources, const QHash<QString, QSize> &imageSizes,
                       const QHash<QString, QString> &relationshipTargets, const QHash<QString, bool> &orderedByNumLevel,
                       const QHash<QString, QChar> &movieMarkers, const QHash<int, MediaFormat::Annotation> &comments,
-                      const QHash<int, MediaFormat::Annotation> &footnotes, const QHash<QString, MediaFormat::Annotation> &sources,
+                      const QHash<int, MediaFormat::Annotation> &footnotes, const QHash<int, MediaFormat::Annotation> &endnotes, const QHash<QString, MediaFormat::Annotation> &sources,
                       bool *listItem, bool *orderedList, int *listLevel) {
     *listItem = false;
     *orderedList = false;
@@ -943,6 +970,11 @@ QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString
             const int footnoteId = referenceId(child, QStringLiteral("footnoteReference"));
             if (footnoteId > 0 && footnotes.contains(footnoteId)) {
                 content += MediaFormat::annotationMarker(footnotes.value(footnoteId));
+                continue;
+            }
+            const int endnoteId = referenceId(child, QStringLiteral("endnoteReference"));
+            if (endnoteId > 0 && endnotes.contains(endnoteId)) {
+                content += MediaFormat::annotationMarker(endnotes.value(endnoteId));
                 continue;
             }
             const QString runText = plainText(child);
@@ -1078,7 +1110,7 @@ QHash<int, MediaFormat::Annotation> readAnnotations(const QByteArray &bytes, int
         MediaFormat::Annotation annotation;
         annotation.kind = kind;
         annotation.id = child.attribute("w:id", child.attribute("id")).toInt();
-        if (annotation.id < 0 || (kind == MediaFormat::FootnoteAnnotation && annotation.id == 0))
+        if (annotation.id < 0 || ((kind == MediaFormat::FootnoteAnnotation || kind == MediaFormat::EndnoteAnnotation) && annotation.id == 0))
             continue;
         annotation.text = plainText(child);
         annotation.author = child.attribute("w:author", child.attribute("author"));
@@ -1168,6 +1200,8 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
         archive.entries.value("word/comments.xml"), MediaFormat::CommentAnnotation, QStringLiteral("comment"));
     const QHash<int, MediaFormat::Annotation> footnotes = readAnnotations(
         archive.entries.value("word/footnotes.xml"), MediaFormat::FootnoteAnnotation, QStringLiteral("footnote"));
+    const QHash<int, MediaFormat::Annotation> endnotes = readAnnotations(
+        archive.entries.value("word/endnotes.xml"), MediaFormat::EndnoteAnnotation, QStringLiteral("endnote"));
     const QHash<QString, MediaFormat::Annotation> sources = bibliographySources(archive);
 
     QHash<QString, QString> imageResources;
@@ -1235,7 +1269,7 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
     for (QDomElement child = body.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
         if (child.localName() == "p") {
             HtmlBodyItem item;
-            item.html = readParagraph(child, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, comments, footnotes, sources,
+            item.html = readParagraph(child, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, comments, footnotes, endnotes, sources,
                                       &item.listItem, &item.ordered, &item.level);
             items.append(item);
         } else if (child.localName() == "tbl") {
@@ -1252,7 +1286,7 @@ bool DocumentIO::readDocx(const QString &path, LoadedDocument *loaded, QString *
                         if (paragraph.localName() == "p") {
                             bool listItem = false, ordered = false;
                             int listLevel = 0;
-                            tableHtml += readParagraph(paragraph, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, comments, footnotes, sources,
+                            tableHtml += readParagraph(paragraph, imageResources, imageSizes, relationshipTargets, orderedByNumLevel, movieMarkers, comments, footnotes, endnotes, sources,
                                                        &listItem, &ordered, &listLevel);
                         }
                     }
@@ -1358,6 +1392,8 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         context.files.insert("word/comments.xml", commentsXml(context.comments).toUtf8());
     if (!context.footnotes.isEmpty())
         context.files.insert("word/footnotes.xml", footnotesXml(context.footnotes).toUtf8());
+    if (!context.endnotes.isEmpty())
+        context.files.insert("word/endnotes.xml", endnotesXml(context.endnotes).toUtf8());
     if (context.usesRevisions)
         context.files.insert("word/settings.xml", QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:trackRevisions/></w:settings>").toUtf8());
     if (!context.citations.isEmpty()) {
@@ -1387,6 +1423,8 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         overrides += "<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>";
     if (!context.footnotes.isEmpty())
         overrides += "<Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>";
+    if (!context.endnotes.isEmpty())
+        overrides += "<Override PartName=\"/word/endnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml\"/>";
     if (!context.citations.isEmpty())
         overrides += "<Override PartName=\"/customXml/itemProps1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.customXmlProperties+xml\"/>";
     if (context.usesRevisions)
@@ -1403,6 +1441,8 @@ bool DocumentIO::writeDocx(QTextDocument *document, const QString &path, QString
         documentRelationships += "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"comments.xml\"/>";
     if (!context.footnotes.isEmpty())
         documentRelationships += "<Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes\" Target=\"footnotes.xml\"/>";
+    if (!context.endnotes.isEmpty())
+        documentRelationships += "<Relationship Id=\"rId7\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes\" Target=\"endnotes.xml\"/>";
     if (!context.citations.isEmpty())
         documentRelationships += "<Relationship Id=\"rId5\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"../customXml/item1.xml\"/>";
     if (context.usesRevisions)

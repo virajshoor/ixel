@@ -18,7 +18,12 @@ QString annotationText(const QTextFormat &format) {
     return format.property(MediaFormat::AnnotationTextProperty).toString();
 }
 
-int footnoteOrdinal(QTextDocument *document, int position, const QTextFormat &format) {
+bool isNoteKind(int kind) {
+    return kind == MediaFormat::FootnoteAnnotation || kind == MediaFormat::EndnoteAnnotation;
+}
+
+int noteOrdinal(QTextDocument *document, int position, const QTextFormat &format) {
+    const int kind = kindOf(format);
     if (!document || position < 0)
         return qMax(1, format.property(MediaFormat::AnnotationIdProperty).toInt());
     int ordinal = 0;
@@ -26,7 +31,7 @@ int footnoteOrdinal(QTextDocument *document, int position, const QTextFormat &fo
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const QTextFragment fragment = it.fragment();
             if (!fragment.isValid() || fragment.charFormat().objectType() != MediaFormat::AnnotationObjectType
-                || fragment.charFormat().property(MediaFormat::AnnotationKindProperty).toInt() != MediaFormat::FootnoteAnnotation)
+                || fragment.charFormat().property(MediaFormat::AnnotationKindProperty).toInt() != kind)
                 continue;
             if (fragment.position() > position)
                 return qMax(1, ordinal);
@@ -38,15 +43,35 @@ int footnoteOrdinal(QTextDocument *document, int position, const QTextFormat &fo
     return qMax(1, ordinal);
 }
 
+QString romanNumeral(int value) {
+    static const QVector<QPair<int, QString>> parts{
+        {1000, QStringLiteral("m")}, {900, QStringLiteral("cm")}, {500, QStringLiteral("d")}, {400, QStringLiteral("cd")},
+        {100, QStringLiteral("c")}, {90, QStringLiteral("xc")}, {50, QStringLiteral("l")}, {40, QStringLiteral("xl")},
+        {10, QStringLiteral("x")}, {9, QStringLiteral("ix")}, {5, QStringLiteral("v")}, {4, QStringLiteral("iv")},
+        {1, QStringLiteral("i")},
+    };
+    QString result;
+    value = qMax(1, value);
+    for (const auto &part : parts) {
+        while (value >= part.first) {
+            result += part.second;
+            value -= part.first;
+        }
+    }
+    return result;
+}
+
 } // namespace
 
 QString AnnotationObject::displayText(const QTextFormat &format) {
     switch (kindOf(format)) {
     case MediaFormat::CommentAnnotation:
         return QStringLiteral("comment");
-    case MediaFormat::FootnoteAnnotation: {
+    case MediaFormat::FootnoteAnnotation:
+    case MediaFormat::EndnoteAnnotation: {
         const int id = format.property(MediaFormat::AnnotationIdProperty).toInt();
-        return QString::number(qMax(1, id));
+        const int number = qMax(1, id);
+        return kindOf(format) == MediaFormat::EndnoteAnnotation ? romanNumeral(number) : QString::number(number);
     }
     case MediaFormat::CitationAnnotation:
         return annotationText(format);
@@ -58,8 +83,11 @@ QString AnnotationObject::displayText(const QTextFormat &format) {
 }
 
 QString AnnotationObject::displayText(const QTextFormat &format, QTextDocument *document, int position) {
-    if (kindOf(format) == MediaFormat::FootnoteAnnotation)
-        return QString::number(footnoteOrdinal(document, position, format));
+    const int kind = kindOf(format);
+    if (kind == MediaFormat::FootnoteAnnotation)
+        return QString::number(noteOrdinal(document, position, format));
+    if (kind == MediaFormat::EndnoteAnnotation)
+        return romanNumeral(noteOrdinal(document, position, format));
     return displayText(format);
 }
 
@@ -67,7 +95,7 @@ QSizeF AnnotationObject::intrinsicSize(QTextDocument *document, int position, co
     const int kind = kindOf(format);
     if (kind == MediaFormat::CommentAnnotation)
         return {24.0, 18.0};
-    if (kind == MediaFormat::FootnoteAnnotation)
+    if (isNoteKind(kind))
         return {qMax(10.0, 8.0 + displayText(format, document, position).size() * 5.5), 13.0};
     if (kind == MediaFormat::EquationAnnotation)
         return {qMax(34.0, displayText(format).size() * 7.0 + 14.0), 20.0};
@@ -82,11 +110,11 @@ void AnnotationObject::drawObject(QPainter *painter, const QRectF &rect, QTextDo
     const int kind = kindOf(format);
     const QString text = displayText(format, document, position);
 
-    if (kind == MediaFormat::FootnoteAnnotation) {
+    if (isNoteKind(kind)) {
         QFont font = painter->font();
         font.setPointSizeF(qMax(7.0, painter->font().pointSizeF() * 0.72));
         painter->setFont(font);
-        painter->setPen(QColor("#4f46e5"));
+        painter->setPen(QColor(kind == MediaFormat::EndnoteAnnotation ? "#0f766e" : "#4f46e5"));
         painter->drawText(rect, Qt::AlignCenter, text);
         painter->restore();
         return;

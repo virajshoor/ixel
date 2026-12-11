@@ -23,6 +23,7 @@ constexpr int CommentAnnotation = 1;
 constexpr int FootnoteAnnotation = 2;
 constexpr int CitationAnnotation = 3;
 constexpr int EquationAnnotation = 4;
+constexpr int EndnoteAnnotation = 5;
 
 constexpr int ObjectReplacement = 0xfffc;
 

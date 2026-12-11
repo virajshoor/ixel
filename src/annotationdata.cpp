@@ -78,8 +78,8 @@ bool annotationFromMarker(const QString &marker, Annotation *annotation) {
     const QJsonObject json = document.object();
     const int kind = json.value(QStringLiteral("kind")).toInt();
     const int id = json.value(QStringLiteral("id")).toInt();
-    const bool validKind = kind == CommentAnnotation || kind == FootnoteAnnotation || kind == CitationAnnotation || kind == EquationAnnotation;
-    const bool validId = kind == FootnoteAnnotation ? id > 0 : id >= 0;
+    const bool validKind = kind == CommentAnnotation || kind == FootnoteAnnotation || kind == EndnoteAnnotation || kind == CitationAnnotation || kind == EquationAnnotation;
+    const bool validId = (kind == FootnoteAnnotation || kind == EndnoteAnnotation) ? id > 0 : id >= 0;
     if (!validKind || !validId)
         return false;
     annotation->kind = kind;
