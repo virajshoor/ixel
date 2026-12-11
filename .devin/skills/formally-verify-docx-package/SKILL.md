@@ -27,7 +27,7 @@ The generated corpus exhaustively covers these bounded domains.
 - Text layer: ampersands, angle brackets, quotes, ASCII, digits, and non-ASCII letters are included in every generated payload.
 - Semantic layer: one independently constructed DOCX containing a citation SDT with a `CITATION` field, bibliography custom XML, escaped Unicode author/title text, an `m:oMath` linear equation, and one `w:ins`/`w:del` revision pair with escaped text and metadata are read and written through the production CLI.
 
-The current proof exercised 3232 generated paragraphs or list items, 768 list paragraphs, and one semantic citation/equation/tracked-change round trip. The checker requires coverage markers for page breaks, tables, hyperlinks, images, superscript, subscript, indentation, spacing, lists, escaped text, equations, citation fields, bibliography sources, custom XML relationships, semantic Unicode escaping, tracked insertions, tracked deletions, and revision metadata. If the input generator stops reaching a writer path, the check fails instead of silently losing coverage.
+The current proof exercised 3232 generated paragraphs or list items, 768 list paragraphs, and one semantic citation/equation/tracked-change round trip. The checker requires coverage markers for page breaks, tables, hyperlinks, images, superscript, subscript, indentation, spacing, lists, escaped text, equations, citation fields, bibliography sources, custom XML relationships, semantic Unicode escaping, tracked insertions, tracked deletions, revision metadata, and revision-tracking settings. If the input generator stops reaching a writer path, the check fails instead of silently losing coverage.
 
 ## Exclusions
 
@@ -42,7 +42,7 @@ Covered production code.
 - `src/ziputils.cpp`: `ZipUtils::writeArchive`.
 - `src/cli.cpp`: the production `convert` command path.
 
-Last confirmed sync commit: `553de89` (`Merge basic tracked insertions and deletions`). If any covered file changes after that commit, rerun this checker and review whether the corpus or invariants need to change. Move the sync commit forward only after confirming that the verification still describes the code at the newer commit.
+Last confirmed sync commit: `fcf2352` (`Preserve review state in DOCX revisions`). If any covered file changes after that commit, rerun this checker and review whether the corpus or invariants need to change. Move the sync commit forward only after confirming that the verification still describes the code at the newer commit.
 
 ## Run
 

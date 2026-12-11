@@ -267,6 +267,18 @@ def check_package(path, *, semantic=False):
             assert 'customXml/itemProps1.xml' in overrides, 'citation custom XML properties part has no content type override'
             sources = archive.read('customXml/item1.xml').decode('utf-8') if 'customXml/item1.xml' in name_set else ''
             relationships = archive.read('word/_rels/document.xml.rels').decode('utf-8')
+            revision_elements = []
+            for tag in ('ins', 'del'):
+                revision_elements.extend(document.iter(f'{W}{tag}'))
+            revision_ids = []
+            for element in revision_elements:
+                revision_id = element.attrib.get(f'{W}id', '')
+                assert revision_id, 'revision element without w:id'
+                assert revision_id not in revision_ids, f'duplicate revision id {revision_id}'
+                revision_ids.append(revision_id)
+                assert element.attrib.get(f'{W}author'), f'revision {revision_id} without author'
+                assert element.attrib.get(f'{W}date'), f'revision {revision_id} without date'
+            settings = archive.read('word/settings.xml').decode('utf-8') if 'word/settings.xml' in name_set else ''
             coverage = {
                 'equations': '<m:oMath>' in xml and 'α² + β² = γ² &amp; x &lt; 3' in xml,
                 'citation_fields': '<w:citation/>' in xml and ' CITATION key-42 \\l 1033 ' in xml,
@@ -275,7 +287,8 @@ def check_package(path, *, semantic=False):
                 'semantic_unicode_escaping': 'Åsa' in xml and '&quot;Borg&quot;' in xml,
                 'tracked_insertions': '<w:ins ' in xml and '<w:t xml:space="preserve">added &lt;new&gt;</w:t>' in xml,
                 'tracked_deletions': '<w:del ' in xml and '<w:delText xml:space="preserve">removed &amp; old</w:delText>' in xml,
-                'revision_metadata': '<w:ins w:id="42"' in xml and '<w:del w:id="41"' in xml and 'w:author=' in xml and 'w:date=' in xml,
+                'revision_metadata': len(revision_ids) == 2,
+                'revision_settings': '<w:trackRevisions/>' in settings and 'Target="settings.xml"' in relationships,
             }
         missing_coverage = sorted(name for name, present in coverage.items() if not present)
         assert not missing_coverage, f'corpus did not exercise required writer paths: {missing_coverage}'
