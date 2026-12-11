@@ -40,7 +40,7 @@ Covered production code.
 - `src/ziputils.cpp`: `ZipUtils::writeArchive`.
 - `src/cli.cpp`: the production `convert` command path.
 
-Last confirmed sync commit: `7bb26f4` (`Embed videos as real DOCX movie package data`). If any covered file changes after that commit, rerun this checker and review whether the corpus or invariants need to change. Move the sync commit forward only after confirming that the verification still describes the code at the newer commit.
+Last confirmed sync commit: `c7f9be0` (`Add native fallback text extraction for binary DOC files`). If any covered file changes after that commit, rerun this checker and review whether the corpus or invariants need to change. Move the sync commit forward only after confirming that the verification still describes the code at the newer commit.
 
 ## Run
 
