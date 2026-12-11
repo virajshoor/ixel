@@ -37,6 +37,7 @@ struct TextPart {
     int position = 0;
     int length = 0;
     QTextCharFormat format;
+    QString text;
 };
 
 QList<TextPart> textPartsInRange(QTextDocument *document, int position, int length) {
@@ -57,7 +58,8 @@ QList<TextPart> textPartsInRange(QTextDocument *document, int position, int leng
             const int start = qMax(position, fragment.position());
             const int stop = qMin(end, fragmentEnd);
             if (start < stop)
-                parts.append({start, stop - start, fragment.charFormat()});
+                parts.append({start, stop - start, fragment.charFormat(),
+                              fragment.text().mid(start - fragment.position(), stop - start)});
         }
     }
     return parts;
@@ -69,6 +71,47 @@ void setFormatRange(QTextDocument *document, int position, int length, const QTe
     cursor.setPosition(position + length, QTextCursor::KeepAnchor);
     cursor.beginEditBlock();
     cursor.setCharFormat(format);
+    cursor.endEditBlock();
+}
+
+void insertTextParts(QTextDocument *document, int position, const QList<TextPart> &parts) {
+    QTextCursor cursor(document);
+    cursor.setPosition(position);
+    cursor.beginEditBlock();
+    for (const TextPart &part : parts)
+        cursor.insertText(part.text, part.format);
+    cursor.endEditBlock();
+}
+
+bool revisionStampAt(QTextDocument *document, int position, int type, int revisionId, QString *author, QString *date) {
+    if (position < 0)
+        return false;
+    const QList<TextPart> parts = textPartsInRange(document, position, 1);
+    if (parts.isEmpty())
+        return false;
+    const QTextCharFormat format = parts.constFirst().format;
+    if (format.property(RevisionFormat::TypeProperty).toInt() != type
+        || format.property(RevisionFormat::IdProperty).toInt() != revisionId)
+        return false;
+    *author = format.property(RevisionFormat::AuthorProperty).toString();
+    *date = format.property(RevisionFormat::DateProperty).toString();
+    return true;
+}
+
+void insertDeletionParts(QTextDocument *document, int position, const QList<TextPart> &parts, int revisionId,
+                         const QString &author, const QString &date) {
+    QTextCursor cursor(document);
+    cursor.setPosition(position);
+    cursor.beginEditBlock();
+    for (const TextPart &part : parts) {
+        const int type = part.format.property(RevisionFormat::TypeProperty).toInt();
+        if (type == RevisionFormat::Insertion)
+            continue;
+        QTextCharFormat format = part.format;
+        if (type != RevisionFormat::Deletion)
+            format = revisionFormat(format, RevisionFormat::Deletion, revisionId, author, date);
+        cursor.insertText(part.text, format);
+    }
     cursor.endEditBlock();
 }
 
@@ -186,8 +229,21 @@ QString Backend::normalizedPath(const QString &pathOrUrl) {
     return pathOrUrl;
 }
 
-void Backend::resetTrackedSnapshot() {
+void Backend::resetTrackedSnapshot(bool mirrorCurrent) {
     m_trackedRawText = m_document->toRawText();
+    m_insertionContinuationId = 0;
+    m_insertionContinuationEnd = -1;
+    m_deletionContinuationId = 0;
+    m_deletionContinuationStart = -1;
+    m_deletionContinuationEnd = -1;
+    if (!mirrorCurrent || !m_revisionMirror) {
+        std::unique_ptr<QTextDocument> mirror;
+        if (m_trackChanges) {
+            mirror.reset(m_document->clone());
+            mirror->setUndoRedoEnabled(false);
+        }
+        m_revisionMirror = std::move(mirror);
+    }
     refreshRevisionRanges();
 }
 
@@ -202,15 +258,18 @@ QList<Backend::RevisionRange> Backend::scanRevisionRanges(int *maxId) const {
             const int type = fragment.charFormat().property(RevisionFormat::TypeProperty).toInt();
             if (type != RevisionFormat::Insertion && type != RevisionFormat::Deletion)
                 continue;
-            highestId = qMax(highestId, fragment.charFormat().property(RevisionFormat::IdProperty).toInt());
+            const QTextCharFormat format = fragment.charFormat();
+            const int id = format.property(RevisionFormat::IdProperty).toInt();
+            const QString author = format.property(RevisionFormat::AuthorProperty).toString();
+            const QString date = format.property(RevisionFormat::DateProperty).toString();
+            highestId = qMax(highestId, id);
             const int end = fragment.position() + fragment.length();
-            if (!ranges.isEmpty() && ranges.last().type == type && ranges.last().end == fragment.position()) {
+            if (!ranges.isEmpty() && ranges.last().type == type && ranges.last().id == id
+                && ranges.last().author == author && ranges.last().date == date
+                && ranges.last().end == fragment.position()) {
                 ranges.last().end = end;
             } else {
-                ranges.append({type, fragment.position(), end,
-                               fragment.charFormat().property(RevisionFormat::IdProperty).toInt(),
-                               fragment.charFormat().property(RevisionFormat::AuthorProperty).toString(),
-                               fragment.charFormat().property(RevisionFormat::DateProperty).toString()});
+                ranges.append({type, fragment.position(), end, id, author, date});
             }
         }
     }
@@ -272,24 +331,30 @@ int Backend::uniformRevisionType(int position, int length) const {
     return covered == length ? type : 0;
 }
 
-void Backend::markInsertion(int position, int length, int revisionId) {
-    const QString author = revisionAuthor();
-    const QString date = revisionDate();
+void Backend::markInsertion(int position, int length, int revisionId, bool updateMirror,
+                            const QString &continuedAuthor, const QString &continuedDate) {
+    const QString author = continuedAuthor.isEmpty() ? revisionAuthor() : continuedAuthor;
+    const QString date = continuedDate.isEmpty() ? revisionDate() : continuedDate;
     const QList<TextPart> parts = textPartsInRange(m_document, position, length);
     for (const TextPart &part : parts) {
         const QTextCharFormat format = revisionFormat(part.format, RevisionFormat::Insertion, revisionId, author, date);
         setFormatRange(m_document, part.position, part.length, format);
+        if (updateMirror && m_revisionMirror)
+            setFormatRange(m_revisionMirror.get(), part.position, part.length, format);
     }
 }
 
-void Backend::insertDeletion(int position, const QString &text, int revisionId) {
+void Backend::insertDeletion(int position, const QString &text, int revisionId,
+                             const QString &continuedAuthor, const QString &continuedDate) {
     if (text.isEmpty())
         return;
     QTextCursor cursor(m_document);
     cursor.setPosition(position);
     QTextCharFormat base = cursor.charFormat();
     clearRevisionMarkup(&base);
-    const QTextCharFormat format = revisionFormat(base, RevisionFormat::Deletion, revisionId, revisionAuthor(), revisionDate());
+    const QString author = continuedAuthor.isEmpty() ? revisionAuthor() : continuedAuthor;
+    const QString date = continuedDate.isEmpty() ? revisionDate() : continuedDate;
+    const QTextCharFormat format = revisionFormat(base, RevisionFormat::Deletion, revisionId, author, date);
     cursor.beginEditBlock();
     cursor.insertText(text, format);
     cursor.endEditBlock();
@@ -326,27 +391,119 @@ void Backend::handleContentsChange(int position, int charsRemoved, int charsAdde
         return;
     const QString current = m_document->toRawText();
     if (!m_trackChanges) {
+        m_insertionContinuationId = 0;
+        m_deletionContinuationId = 0;
         m_trackedRawText = current;
         refreshRevisionRanges();
         return;
     }
-    if (current == m_trackedRawText)
+    if (current == m_trackedRawText) {
+        m_insertionContinuationId = 0;
+        m_deletionContinuationId = 0;
+        resetTrackedSnapshot();
         return;
+    }
 
     const QString removed = m_trackedRawText.mid(position, charsRemoved);
+    const QList<TextPart> removedParts = charsRemoved > 0 && m_revisionMirror
+        ? textPartsInRange(m_revisionMirror.get(), position, charsRemoved)
+        : QList<TextPart>();
+    int removedPartLength = 0;
+    int restoredLength = 0;
+    bool hasRestorablePart = false;
+    for (const TextPart &part : removedParts) {
+        removedPartLength += part.length;
+        if (part.format.property(RevisionFormat::TypeProperty).toInt() != RevisionFormat::Insertion) {
+            restoredLength += part.length;
+            hasRestorablePart = true;
+        }
+    }
+    const bool completeRemovedParts = charsRemoved > 0 && removedPartLength == charsRemoved;
+    bool mirrorInlineInsertion = false;
+    if (charsRemoved == 0 && charsAdded > 0 && m_revisionMirror) {
+        const QList<TextPart> addedParts = textPartsInRange(m_document, position, charsAdded);
+        int addedPartLength = 0;
+        for (const TextPart &part : addedParts)
+            addedPartLength += part.length;
+        if (addedPartLength == charsAdded) {
+            insertTextParts(m_revisionMirror.get(), position, addedParts);
+            mirrorInlineInsertion = true;
+        }
+    }
+
     const int removedType = uniformRevisionType(position, charsRemoved);
-    const int revisionId = m_nextRevisionId++;
+    const bool createsDeletion = charsRemoved > 0
+        && (completeRemovedParts ? hasRestorablePart : removedType == 0);
+    if (!completeRemovedParts && removedType == 0)
+        restoredLength = removed.size();
+    const bool hadSelection = m_selectionStart != m_selectionEnd;
+    int cursorPlacement = -1;
+    if (charsRemoved > 0 && charsAdded == 0 && createsDeletion)
+        cursorPlacement = hadSelection || m_cursorPosition > position ? position : position + restoredLength;
+
+    QString changeAuthor = revisionAuthor();
+    QString changeDate = revisionDate();
+    int revisionId = 0;
+    if (charsAdded > 0 && charsRemoved == 0) {
+        if (m_insertionContinuationId && position == m_insertionContinuationEnd
+            && revisionStampAt(m_document, position - 1, RevisionFormat::Insertion,
+                               m_insertionContinuationId, &changeAuthor, &changeDate))
+            revisionId = m_insertionContinuationId;
+    } else if (charsRemoved > 0 && charsAdded == 0 && removedType == 0 && !hadSelection) {
+        const int probe = position == m_deletionContinuationEnd ? position - 1 : position;
+        if (m_deletionContinuationId
+            && (position == m_deletionContinuationEnd || position + charsRemoved == m_deletionContinuationStart)
+            && revisionStampAt(m_document, probe, RevisionFormat::Deletion,
+                               m_deletionContinuationId, &changeAuthor, &changeDate))
+            revisionId = m_deletionContinuationId;
+    }
+    if (!revisionId)
+        revisionId = m_nextRevisionId++;
+
     m_revisionMutation = true;
     if (charsAdded > 0)
-        markInsertion(position, charsAdded, revisionId);
-    if (charsRemoved > 0 && removedType == 0)
-        insertDeletion(position, removed, revisionId);
-    else if (charsRemoved > 0 && removedType == RevisionFormat::Deletion)
-        reinsertTrackedDeletion(position, removed);
+        markInsertion(position, charsAdded, revisionId, mirrorInlineInsertion, changeAuthor, changeDate);
+    if (charsRemoved > 0) {
+        if (completeRemovedParts) {
+            if (hasRestorablePart)
+                insertDeletionParts(m_document, position, removedParts, revisionId, changeAuthor, changeDate);
+        } else if (removedType == 0) {
+            insertDeletion(position, removed, revisionId, changeAuthor, changeDate);
+        } else if (removedType == RevisionFormat::Deletion) {
+            reinsertTrackedDeletion(position, removed);
+        }
+    }
     m_revisionMutation = false;
-    resetTrackedSnapshot();
-    if (charsRemoved > 0 && charsAdded == 0 && (removedType == 0 || removedType == RevisionFormat::Deletion))
-        emit cursorSelectionRequested(position, position);
+    resetTrackedSnapshot(mirrorInlineInsertion);
+
+    if (charsAdded > 0 && charsRemoved == 0) {
+        m_insertionContinuationId = revisionId;
+        m_insertionContinuationEnd = position + charsAdded;
+    } else {
+        m_insertionContinuationId = 0;
+        m_insertionContinuationEnd = -1;
+    }
+    if (charsRemoved > 0 && charsAdded == 0 && createsDeletion) {
+        m_deletionContinuationId = 0;
+        for (const RevisionRange &range : m_revisionRanges) {
+            if (range.type == RevisionFormat::Deletion && range.start < position + restoredLength && range.end > position) {
+                m_deletionContinuationId = range.id;
+                m_deletionContinuationStart = range.start;
+                m_deletionContinuationEnd = range.end;
+                break;
+            }
+        }
+    } else {
+        m_deletionContinuationId = 0;
+        m_deletionContinuationStart = -1;
+        m_deletionContinuationEnd = -1;
+    }
+    if (cursorPlacement >= 0) {
+        m_cursorPosition = cursorPlacement;
+        m_selectionStart = cursorPlacement;
+        m_selectionEnd = cursorPlacement;
+        emit cursorSelectionRequested(cursorPlacement, cursorPlacement);
+    }
 }
 
 void Backend::setTrackChanges(bool enabled) {
@@ -395,15 +552,11 @@ bool Backend::applyRevisionAtCursor(bool accept) {
     }
     if (index < 0)
         return false;
-    int first = index;
-    int last = index;
-    while (first > 0 && ranges.at(first - 1).end == ranges.at(first).start)
-        --first;
-    while (last + 1 < ranges.size() && ranges.at(last).end == ranges.at(last + 1).start)
-        ++last;
     bool applied = false;
-    for (int i = last; i >= first; --i)
-        applied = applyRevision(ranges.at(i), accept) || applied;
+    for (int i = ranges.size() - 1; i >= 0; --i) {
+        if ((hit.id > 0 && ranges.at(i).id == hit.id) || i == index)
+            applied = applyRevision(ranges.at(i), accept) || applied;
+    }
     return applied;
 }
 
@@ -709,6 +862,15 @@ void Backend::updateCursor(int position, int selectionStart, int selectionEnd) {
     m_cursorPosition = position;
     m_selectionStart = selectionStart;
     m_selectionEnd = selectionEnd;
+    if (m_insertionContinuationId && position != m_insertionContinuationEnd) {
+        m_insertionContinuationId = 0;
+        m_insertionContinuationEnd = -1;
+    }
+    if (m_deletionContinuationId && position != m_deletionContinuationStart && position != m_deletionContinuationEnd) {
+        m_deletionContinuationId = 0;
+        m_deletionContinuationStart = -1;
+        m_deletionContinuationEnd = -1;
+    }
     refreshRevisionAtCursor();
     refreshFormat();
 }
@@ -1101,8 +1263,27 @@ bool Backend::replaceCurrent(const QString &needle, const QString &replacement, 
     if (cursor.selectedText().compare(needle, sensitivity) != 0)
         return findNext(needle, caseSensitive);
     const int start = cursor.selectionStart();
+    const int removedLength = cursor.selectedText().size();
+    const int removedType = uniformRevisionType(start, removedLength);
+    int restoredLength = 0;
+    int coveredLength = 0;
+    if (m_revisionMirror) {
+        const QList<TextPart> removedParts = textPartsInRange(m_revisionMirror.get(), start, removedLength);
+        for (const TextPart &part : removedParts) {
+            coveredLength += part.length;
+            if (part.format.property(RevisionFormat::TypeProperty).toInt() != RevisionFormat::Insertion)
+                restoredLength += part.length;
+        }
+    }
     cursor.insertText(replacement);
-    emit cursorSelectionRequested(start, start + replacement.size());
+    int revisionShift = 0;
+    if (m_trackChanges) {
+        if (coveredLength == removedLength)
+            revisionShift = restoredLength;
+        else if (removedType == 0 || removedType == RevisionFormat::Deletion)
+            revisionShift = removedLength;
+    }
+    emit cursorSelectionRequested(start + revisionShift, start + revisionShift + replacement.size());
     refreshFormat();
     return true;
 }
@@ -1116,6 +1297,7 @@ int Backend::replaceAll(const QString &needle, const QString &replacement, bool 
     QTextCursor position(m_document);
     position.setPosition(0);
     int count = 0;
+    m_revisionMutation = true;
     position.beginEditBlock();
     while (true) {
         QTextCursor found = m_document->find(needle, position, flags);
@@ -1127,6 +1309,8 @@ int Backend::replaceAll(const QString &needle, const QString &replacement, bool 
         position.clearSelection();
     }
     position.endEditBlock();
+    m_revisionMutation = false;
+    resetTrackedSnapshot();
     refreshStats();
     refreshFormat();
     return count;

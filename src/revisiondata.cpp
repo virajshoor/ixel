@@ -2,7 +2,9 @@
 
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTextBlock>
 #include <QTextCursor>
+#include <QTextFragment>
 
 namespace {
 
@@ -10,6 +12,40 @@ constexpr ushort MarkerBegin = 0xe110;
 constexpr ushort MarkerPayloadEnd = 0xe111;
 constexpr ushort MarkerRangeEnd = 0xe112;
 const QString MarkerPrefix = QStringLiteral("IXELR1.");
+
+void applyRevisionFormat(QTextDocument *document, int position, int length, const RevisionFormat::Info &info,
+                         const QString &author, const QString &date) {
+    struct Part {
+        int position = 0;
+        int length = 0;
+        QTextCharFormat format;
+    };
+    QList<Part> parts;
+    const int end = position + length;
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        if (block.position() + block.length() < position)
+            continue;
+        if (block.position() >= end)
+            break;
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid())
+                continue;
+            const int start = qMax(position, fragment.position());
+            const int stop = qMin(end, fragment.position() + fragment.length());
+            if (start < stop)
+                parts.append({start, stop - start, fragment.charFormat()});
+        }
+    }
+    for (const Part &part : parts) {
+        const QTextCharFormat format = RevisionFormat::revisionFormat(
+            part.format, info.type, info.id, author, date);
+        QTextCursor cursor(document);
+        cursor.setPosition(part.position);
+        cursor.setPosition(part.position + part.length, QTextCursor::KeepAnchor);
+        cursor.setCharFormat(format);
+    }
+}
 
 } // namespace
 
@@ -104,13 +140,9 @@ int restoreRevisionRanges(QTextDocument *document) {
         cursor.setPosition(range.start + range.markerLength, QTextCursor::KeepAnchor);
         cursor.removeSelectedText();
 
-        QTextCharFormat base = cursor.charFormat();
-        cursor.setPosition(range.start);
-        cursor.setPosition(range.start + range.contentLength, QTextCursor::KeepAnchor);
-        QTextCharFormat format = revisionFormat(base, range.info.type, range.info.id,
-                                                range.info.author.isEmpty() ? revisionAuthor() : range.info.author,
-                                                range.info.date.isEmpty() ? revisionDate() : range.info.date);
-        cursor.mergeCharFormat(format);
+        applyRevisionFormat(document, range.start, range.contentLength, range.info,
+                            range.info.author.isEmpty() ? revisionAuthor() : range.info.author,
+                            range.info.date.isEmpty() ? revisionDate() : range.info.date);
     }
     return ranges.size();
 }

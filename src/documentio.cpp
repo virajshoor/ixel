@@ -38,6 +38,7 @@
 #include <QTextTable>
 #include <QSet>
 #include <algorithm>
+#include <functional>
 #include <QUrl>
 #include <QtMath>
 
@@ -478,25 +479,56 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
     }
 
     QString runs;
+    QString pendingRevisionRuns;
+    QTextCharFormat pendingRevisionFormat;
+    auto flushPendingRevision = [&] {
+        if (pendingRevisionRuns.isEmpty())
+            return;
+        runs += revisionWrapper(context, pendingRevisionFormat, pendingRevisionRuns);
+        pendingRevisionRuns.clear();
+        pendingRevisionFormat = QTextCharFormat();
+    };
+    auto samePendingRevision = [&](const QTextCharFormat &format) {
+        return !pendingRevisionRuns.isEmpty()
+            && pendingRevisionFormat.property(RevisionFormat::TypeProperty).toInt() == format.property(RevisionFormat::TypeProperty).toInt()
+            && pendingRevisionFormat.property(RevisionFormat::IdProperty).toInt() == format.property(RevisionFormat::IdProperty).toInt()
+            && pendingRevisionFormat.property(RevisionFormat::AuthorProperty).toString() == format.property(RevisionFormat::AuthorProperty).toString()
+            && pendingRevisionFormat.property(RevisionFormat::DateProperty).toString() == format.property(RevisionFormat::DateProperty).toString();
+    };
     QSet<int> emittedEvents;
     auto emitEventsAt = [&](int position) {
         if (emittedEvents.contains(position) || !annotationEvents.contains(position))
             return;
+        flushPendingRevision();
         emittedEvents.insert(position);
         for (const QString &xml : annotationEvents.value(position))
             runs += xml;
     };
     auto appendTextRun = [&](const QTextCharFormat &format, const QString &text) {
         const int revisionType = format.property(RevisionFormat::TypeProperty).toInt();
+        const bool revisioned = revisionType == RevisionFormat::Insertion || revisionType == RevisionFormat::Deletion;
         QString run = textRun(format, text, revisionType == RevisionFormat::Deletion);
-        if (!run.isEmpty() && format.isAnchor() && !format.anchorHref().isEmpty()) {
+        if (run.isEmpty())
+            return;
+        if (format.isAnchor() && !format.anchorHref().isEmpty()) {
+            flushPendingRevision();
+            if (revisioned)
+                run = revisionWrapper(context, format, run);
             const QString relationship = "rId" + QString::number(context->relationshipIndex++);
             context->relationships += "<Relationship Id=\"" + relationship + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"" + xmlEscape(format.anchorHref()) + "\" TargetMode=\"External\"/>";
-            run = "<w:hyperlink r:id=\"" + relationship + "\">" + run + "</w:hyperlink>";
+            runs += "<w:hyperlink r:id=\"" + relationship + "\">" + run + "</w:hyperlink>";
+            return;
         }
-        if (!run.isEmpty())
-            run = revisionWrapper(context, format, run);
-        runs += run;
+        if (!revisioned) {
+            flushPendingRevision();
+            runs += run;
+            return;
+        }
+        if (!samePendingRevision(format)) {
+            flushPendingRevision();
+            pendingRevisionFormat = format;
+        }
+        pendingRevisionRuns += run;
     };
 
     const QList<int> eventPositions = annotationEvents.keys();
@@ -509,6 +541,7 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
         const int fragmentEnd = fragmentStart + fragment.length();
         emitEventsAt(fragmentStart);
         if (format.objectType() == MediaFormat::AnnotationObjectType) {
+            flushPendingRevision();
             const MediaFormat::Annotation annotation = MediaFormat::annotationFromFormat(format);
             const int objectCount = qMax(1, fragment.text().count(QChar(MediaFormat::ObjectReplacement)));
             for (int copy = 0; copy < objectCount; ++copy) {
@@ -528,14 +561,17 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
             continue;
         }
         if (format.isImageFormat()) {
+            flushPendingRevision();
             runs += imageRun(context, document, format.toImageFormat());
             continue;
         }
         if (format.objectType() == MediaFormat::VideoObjectType) {
+            flushPendingRevision();
             runs += videoRun(context, format);
             continue;
         }
         if (format.objectType() >= QTextFormat::UserObject) {
+            flushPendingRevision();
             const QString title = format.property(VideoTitleProperty).toString().isEmpty()
                 ? QStringLiteral("embedded object")
                 : format.property(VideoTitleProperty).toString();
@@ -557,6 +593,7 @@ QString paragraphXml(DocxWriteContext *context, QTextDocument *document, const Q
     }
     for (const int position : eventPositions)
         emitEventsAt(position);
+    flushPendingRevision();
 
     return "<w:p>" + (paragraphProperties.isEmpty() ? QString() : "<w:pPr>" + paragraphProperties + "</w:pPr>") + runs + "</w:p>";
 }
@@ -913,6 +950,56 @@ QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString
     QHash<int, bool> activeCommentRanges;
     QHash<int, QString> commentAnchors;
 
+    auto readInlineRun = [&](const QDomElement &run) -> QString {
+        const int commentId = referenceId(run, QStringLiteral("commentReference"));
+        if (commentId >= 0 && comments.contains(commentId)) {
+            MediaFormat::Annotation annotation = comments.value(commentId);
+            annotation.key = commentAnchors.value(commentId);
+            return MediaFormat::annotationMarker(annotation);
+        }
+        const int footnoteId = referenceId(run, QStringLiteral("footnoteReference"));
+        if (footnoteId > 0 && footnotes.contains(footnoteId))
+            return MediaFormat::annotationMarker(footnotes.value(footnoteId));
+        const int endnoteId = referenceId(run, QStringLiteral("endnoteReference"));
+        if (endnoteId > 0 && endnotes.contains(endnoteId))
+            return MediaFormat::annotationMarker(endnotes.value(endnoteId));
+        const QString runText = plainText(run);
+        for (auto range = activeCommentRanges.begin(); range != activeCommentRanges.end(); ++range)
+            if (range.value())
+                commentAnchors[range.key()] += runText;
+        return readRun(run, imageResources, imageSizes, movieMarkers);
+    };
+
+    std::function<QString(const QDomElement &)> readInlineElement;
+    std::function<QString(const QDomElement &)> readInlineChildren;
+    readInlineElement = [&](const QDomElement &element) -> QString {
+        const QString name = element.localName();
+        if (name == "r")
+            return readInlineRun(element);
+        if (name == "ins" || name == "del") {
+            RevisionFormat::Info revision;
+            revision.type = name == "ins" ? RevisionFormat::Insertion : RevisionFormat::Deletion;
+            revision.id = element.attribute("w:id", element.attribute("id")).toInt();
+            revision.author = element.attribute("w:author", element.attribute("author"));
+            revision.date = element.attribute("w:date", element.attribute("date"));
+            const QString revised = readInlineChildren(element);
+            return revised.isEmpty() ? QString()
+                : RevisionFormat::revisionStartMarker(revision) + revised + RevisionFormat::revisionEndMarker();
+        }
+        if (name == "hyperlink") {
+            const QString linked = readInlineChildren(element);
+            const QString target = relationshipTargets.value(element.attribute("r:id", element.attribute("id")));
+            return target.isEmpty() ? linked : "<a href=\"" + htmlEscape(target) + "\">" + linked + "</a>";
+        }
+        return QString();
+    };
+    readInlineChildren = [&](const QDomElement &container) -> QString {
+        QString result;
+        for (QDomElement child = container.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
+            result += readInlineElement(child);
+        return result;
+    };
+
     for (QDomElement child = paragraph.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
         if (child.localName() == "pPr") {
             for (QDomElement property = child.firstChildElement(); !property.isNull(); property = property.nextSiblingElement()) {
@@ -963,28 +1050,7 @@ QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString
             const int id = child.attribute("w:id", child.attribute("id")).toInt();
             activeCommentRanges.insert(id, false);
         } else if (child.localName() == "r") {
-            const int commentId = referenceId(child, QStringLiteral("commentReference"));
-            if (commentId >= 0 && comments.contains(commentId)) {
-                MediaFormat::Annotation annotation = comments.value(commentId);
-                annotation.key = commentAnchors.value(commentId);
-                content += MediaFormat::annotationMarker(annotation);
-                continue;
-            }
-            const int footnoteId = referenceId(child, QStringLiteral("footnoteReference"));
-            if (footnoteId > 0 && footnotes.contains(footnoteId)) {
-                content += MediaFormat::annotationMarker(footnotes.value(footnoteId));
-                continue;
-            }
-            const int endnoteId = referenceId(child, QStringLiteral("endnoteReference"));
-            if (endnoteId > 0 && endnotes.contains(endnoteId)) {
-                content += MediaFormat::annotationMarker(endnotes.value(endnoteId));
-                continue;
-            }
-            const QString runText = plainText(child);
-            for (auto range = activeCommentRanges.begin(); range != activeCommentRanges.end(); ++range)
-                if (range.value())
-                    commentAnchors[range.key()] += runText;
-            content += readRun(child, imageResources, imageSizes, movieMarkers);
+            content += readInlineElement(child);
         } else if (child.localName() == "oMath" || child.localName() == "oMathPara") {
             const QString equation = descendantText(child, "t").trimmed();
             if (!equation.isEmpty()) {
@@ -995,40 +1061,13 @@ QString readParagraph(const QDomElement &paragraph, const QHash<QString, QString
                 content += MediaFormat::annotationMarker(annotation);
             }
         } else if (child.localName() == "ins" || child.localName() == "del") {
-            RevisionFormat::Info revision;
-            revision.type = child.localName() == "ins" ? RevisionFormat::Insertion : RevisionFormat::Deletion;
-            revision.id = child.attribute("w:id", child.attribute("id")).toInt();
-            revision.author = child.attribute("w:author", child.attribute("author"));
-            revision.date = child.attribute("w:date", child.attribute("date"));
-            QString revised;
-            for (QDomElement run = child.firstChildElement(); !run.isNull(); run = run.nextSiblingElement()) {
-                if (run.localName() != "r")
-                    continue;
-                const QString runText = plainText(run);
-                for (auto range = activeCommentRanges.begin(); range != activeCommentRanges.end(); ++range)
-                    if (range.value())
-                        commentAnchors[range.key()] += runText;
-                revised += readRun(run, imageResources, imageSizes, movieMarkers);
-            }
-            if (!revised.isEmpty())
-                content += RevisionFormat::revisionStartMarker(revision) + revised + RevisionFormat::revisionEndMarker();
+            content += readInlineElement(child);
         } else if (child.localName() == "sdt") {
             MediaFormat::Annotation citation;
             if (readCitation(child, sources, &citation))
                 content += MediaFormat::annotationMarker(citation);
         } else if (child.localName() == "hyperlink") {
-            QString linked;
-            for (QDomElement run = child.firstChildElement(); !run.isNull(); run = run.nextSiblingElement()) {
-                if (run.localName() != "r")
-                    continue;
-                const QString runText = plainText(run);
-                for (auto range = activeCommentRanges.begin(); range != activeCommentRanges.end(); ++range)
-                    if (range.value())
-                        commentAnchors[range.key()] += runText;
-                linked += readRun(run, imageResources, imageSizes, movieMarkers);
-            }
-            const QString target = relationshipTargets.value(child.attribute("r:id", child.attribute("id")));
-            content += target.isEmpty() ? linked : "<a href=\"" + target + "\">" + linked + "</a>";
+            content += readInlineElement(child);
         }
     }
 

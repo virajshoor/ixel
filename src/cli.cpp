@@ -90,7 +90,7 @@ int runIxelCli(const QStringList &arguments, bool *handled) {
     }
     if (args.contains("--version") || args.contains("-v")) {
         *handled = true;
-        std::cout << "ixel 0.2.2\n";
+        std::cout << "ixel 0.2.3\n";
         return 0;
     }
     if (args.isEmpty())

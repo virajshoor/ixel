@@ -556,6 +556,37 @@ private slots:
         QCOMPARE(backend.rejectAllChanges(), 1);
         QCOMPARE(backend.document()->toRawText(), QString("ase"));
         QCOMPARE(backend.revisionCount(), 0);
+
+        backend.updateCursor(0, 0, 3);
+        backend.toggleBold();
+        QCOMPARE(backend.revisionCount(), 0);
+        QCOMPARE(backend.document()->toRawText(), QString("ase"));
+
+        Backend typing;
+        typing.setTrackChanges(true);
+        QTextCursor typingCursor(typing.document());
+        typingCursor.insertText("a");
+        typingCursor.movePosition(QTextCursor::End);
+        typingCursor.insertText("b");
+        QCOMPARE(typing.document()->toRawText(), QString("ab"));
+        QCOMPARE(typing.revisionCount(), 1);
+        typing.updateCursor(0, 0, 0);
+        typing.updateCursor(2, 2, 2);
+        typingCursor.movePosition(QTextCursor::End);
+        typingCursor.insertText("c");
+        QCOMPARE(typing.document()->toRawText(), QString("abc"));
+        QCOMPARE(typing.revisionCount(), 2);
+
+        Backend continuedStamp;
+        continuedStamp.setTrackChanges(true);
+        QTextCursor continuedCursor(continuedStamp.document());
+        continuedCursor.insertText("a");
+        QTest::qWait(1100);
+        continuedCursor.movePosition(QTextCursor::End);
+        continuedCursor.insertText("b");
+        QCOMPARE(continuedStamp.revisionCount(), 1);
+        QCOMPARE(formatAt(continuedStamp.document(), 0).property(RevisionFormat::DateProperty),
+                 formatAt(continuedStamp.document(), 1).property(RevisionFormat::DateProperty));
     }
 
     void backendAcceptsAndRejectsRepresentativeChanges() {
@@ -605,6 +636,117 @@ private slots:
         QVERIFY(cursorReplacement.acceptChangeAtCursor());
         QCOMPARE(cursorReplacement.document()->toRawText(), QString("hello there"));
         QCOMPARE(cursorReplacement.revisionCount(), 0);
+
+        Backend formattedDeletion;
+        formattedDeletion.document()->setHtml("<p>a <b>bold</b> z</p>");
+        formattedDeletion.setTrackChanges(true);
+        QTextCursor formattedCursor(formattedDeletion.document());
+        formattedCursor.movePosition(QTextCursor::End);
+        formattedCursor.insertText("!");
+        deleteRange(formattedDeletion.document(), 2, 4);
+        QCOMPARE(formattedDeletion.document()->toRawText(), QString("a bold z!"));
+        QVERIFY(formatAt(formattedDeletion.document(), 2).fontWeight() >= QFont::Bold);
+        QVERIFY(formatAt(formattedDeletion.document(), 2).fontStrikeOut());
+        QCOMPARE(formattedDeletion.rejectAllChanges(), 2);
+        QCOMPARE(formattedDeletion.document()->toRawText(), QString("a bold z"));
+        QVERIFY(formatAt(formattedDeletion.document(), 2).fontWeight() >= QFont::Bold);
+        QVERIFY(!formatAt(formattedDeletion.document(), 2).fontStrikeOut());
+
+        Backend mixedDeletion;
+        mixedDeletion.document()->setPlainText("base");
+        mixedDeletion.setTrackChanges(true);
+        QTextCursor mixedCursor(mixedDeletion.document());
+        mixedCursor.movePosition(QTextCursor::End);
+        mixedCursor.insertText("X");
+        deleteRange(mixedDeletion.document(), 3, 2);
+        QCOMPARE(mixedDeletion.document()->toRawText(), QString("base"));
+        QCOMPARE(mixedDeletion.revisionCount(), 1);
+        QCOMPARE(formatAt(mixedDeletion.document(), 3).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
+        QCOMPARE(mixedDeletion.acceptAllChanges(), 1);
+        QCOMPARE(mixedDeletion.document()->toRawText(), QString("bas"));
+
+        Backend mixedRejection;
+        mixedRejection.document()->setPlainText("base");
+        mixedRejection.setTrackChanges(true);
+        QTextCursor mixedRejectCursor(mixedRejection.document());
+        mixedRejectCursor.movePosition(QTextCursor::End);
+        mixedRejectCursor.insertText("X");
+        deleteRange(mixedRejection.document(), 3, 2);
+        QCOMPARE(mixedRejection.rejectAllChanges(), 1);
+        QCOMPARE(mixedRejection.document()->toRawText(), QString("base"));
+        QCOMPARE(mixedRejection.revisionCount(), 0);
+
+        Backend imageDeletion;
+        QImage image(4, 4, QImage::Format_ARGB32);
+        image.fill(Qt::red);
+        imageDeletion.document()->addResource(QTextDocument::ImageResource, QUrl(QStringLiteral("pixel")), image);
+        QTextImageFormat imageFormat;
+        imageFormat.setName(QStringLiteral("pixel"));
+        imageFormat.setWidth(4);
+        imageFormat.setHeight(4);
+        QTextCursor imageCursor(imageDeletion.document());
+        imageCursor.insertImage(imageFormat);
+        QCOMPARE(imageObjectCount(imageDeletion.document()), 1);
+        imageDeletion.setTrackChanges(true);
+        deleteRange(imageDeletion.document(), 0, 1);
+        QCOMPARE(imageObjectCount(imageDeletion.document()), 1);
+        QCOMPARE(imageDeletion.revisionCount(), 1);
+        QCOMPARE(imageDeletion.rejectAllChanges(), 1);
+        QCOMPARE(imageObjectCount(imageDeletion.document()), 1);
+        QCOMPARE(imageDeletion.revisionCount(), 0);
+
+        Backend repeatedDeletion;
+        repeatedDeletion.document()->setPlainText("abc");
+        repeatedDeletion.setTrackChanges(true);
+        deleteRange(repeatedDeletion.document(), 1, 1);
+        deleteRange(repeatedDeletion.document(), 1, 1);
+        QCOMPARE(repeatedDeletion.document()->toRawText(), QString("abc"));
+        QCOMPARE(repeatedDeletion.revisionCount(), 1);
+        QCOMPARE(repeatedDeletion.rejectAllChanges(), 1);
+        QCOMPARE(repeatedDeletion.document()->toRawText(), QString("abc"));
+
+        Backend continuedDeletionStamp;
+        continuedDeletionStamp.document()->setPlainText("abc");
+        continuedDeletionStamp.setTrackChanges(true);
+        deleteRange(continuedDeletionStamp.document(), 1, 1);
+        QTest::qWait(1100);
+        deleteRange(continuedDeletionStamp.document(), 0, 1);
+        QCOMPARE(continuedDeletionStamp.revisionCount(), 1);
+        QCOMPARE(formatAt(continuedDeletionStamp.document(), 0).property(RevisionFormat::DateProperty),
+                 formatAt(continuedDeletionStamp.document(), 1).property(RevisionFormat::DateProperty));
+
+        Backend independentAdjacent;
+        independentAdjacent.document()->setPlainText("abc");
+        independentAdjacent.setTrackChanges(true);
+        deleteRange(independentAdjacent.document(), 1, 1);
+        QTextCursor adjacentCursor(independentAdjacent.document());
+        adjacentCursor.setPosition(2);
+        adjacentCursor.insertText("X");
+        independentAdjacent.updateCursor(3, 3, 3);
+        QVERIFY(independentAdjacent.acceptChangeAtCursor());
+        QCOMPARE(independentAdjacent.document()->toRawText(), QString("abXc"));
+        QCOMPARE(independentAdjacent.revisionCount(), 1);
+        QCOMPARE(formatAt(independentAdjacent.document(), 1).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
+
+        Backend trackedReplaceCurrent;
+        trackedReplaceCurrent.document()->setPlainText("ab");
+        trackedReplaceCurrent.setTrackChanges(true);
+        trackedReplaceCurrent.updateCursor(0, 0, 1);
+        QSignalSpy cursorSpy(&trackedReplaceCurrent, &Backend::cursorSelectionRequested);
+        QVERIFY(trackedReplaceCurrent.replaceCurrent("a", "x"));
+        QCOMPARE(trackedReplaceCurrent.document()->toRawText(), QString("axb"));
+        QCOMPARE(formatAt(trackedReplaceCurrent.document(), 0).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
+        QCOMPARE(formatAt(trackedReplaceCurrent.document(), 1).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Insertion);
+        QVERIFY(!cursorSpy.isEmpty());
+        QCOMPARE(cursorSpy.last().at(0).toInt(), 1);
+        QCOMPARE(cursorSpy.last().at(1).toInt(), 2);
+
+        Backend bulkReplacement;
+        bulkReplacement.document()->setPlainText("a x a");
+        bulkReplacement.setTrackChanges(true);
+        QCOMPARE(bulkReplacement.replaceAll("a", "b"), 2);
+        QCOMPARE(bulkReplacement.document()->toRawText(), QString("b x b"));
+        QCOMPARE(bulkReplacement.revisionCount(), 0);
     }
 
     void docxWritesTrackedChangesAndPdfExports() {
@@ -654,6 +796,48 @@ private slots:
         QCOMPARE(opened.rejectAllChanges(), 2);
         QCOMPARE(opened.document()->toRawText(), QString("hello world"));
         QCOMPARE(opened.revisionCount(), 0);
+
+        Backend linked;
+        linked.setTrackChanges(true);
+        linked.insertHyperlink("site", "example.com");
+        const QString linkedDocx = dir.filePath("linked.docx");
+        QVERIFY2(DocumentIO::writeDocx(linked.document(), linkedDocx, &error), qPrintable(error));
+        QVERIFY2(ZipUtils::readArchive(linkedDocx, &archive, &error), qPrintable(error));
+        const QString linkedXml = QString::fromUtf8(archive.entries.value("word/document.xml"));
+        QVERIFY(linkedXml.contains("<w:hyperlink"));
+        QVERIFY(linkedXml.indexOf("<w:hyperlink") < linkedXml.indexOf("<w:ins"));
+
+        Backend openedLink;
+        QVERIFY2(openedLink.openDocument(linkedDocx), qPrintable(openedLink.statusMessage()));
+        QTRY_COMPARE_WITH_TIMEOUT(openedLink.document()->toRawText(), QString("site"), 5000);
+        QCOMPARE(openedLink.revisionCount(), 1);
+        const QTextCharFormat linkedFormat = formatAt(openedLink.document(), 0);
+        QCOMPARE(linkedFormat.property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Insertion);
+        QVERIFY(linkedFormat.isAnchor());
+        QCOMPARE(linkedFormat.anchorHref(), QString("https://example.com"));
+
+        Backend formatted;
+        formatted.setTrackChanges(true);
+        QTextCursor formattedCursor(formatted.document());
+        QTextCharFormat boldFormat;
+        boldFormat.setFontWeight(QFont::Bold);
+        formattedCursor.insertText("bo", boldFormat);
+        QTextCharFormat plainFormat;
+        plainFormat.setFontWeight(QFont::Normal);
+        formattedCursor.insertText("ld", plainFormat);
+        QVERIFY(formatAt(formatted.document(), 0).fontWeight() >= QFont::Bold);
+        QVERIFY(formatAt(formatted.document(), 2).fontWeight() < QFont::Bold);
+        const QString formattedDocx = dir.filePath("formatted-revision.docx");
+        QVERIFY2(DocumentIO::writeDocx(formatted.document(), formattedDocx, &error), qPrintable(error));
+        Backend openedFormatted;
+        QVERIFY2(openedFormatted.openDocument(formattedDocx), qPrintable(openedFormatted.statusMessage()));
+        QTRY_COMPARE_WITH_TIMEOUT(openedFormatted.document()->toRawText(), QString("bold"), 5000);
+        QCOMPARE(openedFormatted.revisionCount(), 1);
+        QVERIFY(formatAt(openedFormatted.document(), 0).fontWeight() >= QFont::Bold);
+        QVERIFY(formatAt(openedFormatted.document(), 2).fontWeight() < QFont::Bold);
+        QCOMPARE(openedFormatted.acceptAllChanges(), 1);
+        QVERIFY(formatAt(openedFormatted.document(), 0).fontWeight() >= QFont::Bold);
+        QVERIFY(formatAt(openedFormatted.document(), 2).fontWeight() < QFont::Bold);
 
         const QString pdf = dir.filePath("tracked.pdf");
         QVERIFY2(DocumentIO::exportPdf(backend.document(), pdf, MediaFormat::VideoObjectType, nullptr,
@@ -1471,7 +1655,31 @@ private slots:
         QCOMPARE(formatAt(backend.document(), 1).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
         QTest::keyClick(window, Qt::Key_Backspace);
         QTRY_COMPARE(backend.document()->toRawText(), QString("ab"));
+        QCOMPARE(backend.revisionCount(), 1);
         QCOMPARE(formatAt(backend.document(), 0).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
+
+        backend.setTrackChanges(false);
+        backend.document()->setPlainText("ab");
+        backend.setTrackChanges(true);
+        QVERIFY(editor->setProperty("cursorPosition", 0));
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(backend.document()->toRawText(), QString("ab"));
+        QCOMPARE(formatAt(backend.document(), 0).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(backend.revisionCount(), 1);
+        QCOMPARE(backend.document()->toRawText(), QString("ab"));
+        QCOMPARE(formatAt(backend.document(), 1).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
+
+        backend.setTrackChanges(false);
+        backend.document()->setPlainText("ab");
+        backend.setTrackChanges(true);
+        QVERIFY(editor->setProperty("cursorPosition", 0));
+        QTest::keyClick(window, Qt::Key_Right, Qt::ShiftModifier);
+        QTest::keyClick(window, Qt::Key_X);
+        QTRY_COMPARE(backend.document()->toRawText(), QString("axb"));
+        QCOMPARE(formatAt(backend.document(), 0).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Deletion);
+        QCOMPARE(formatAt(backend.document(), 1).property(RevisionFormat::TypeProperty).toInt(), RevisionFormat::Insertion);
+        QCOMPARE(editor->property("cursorPosition").toInt(), 2);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

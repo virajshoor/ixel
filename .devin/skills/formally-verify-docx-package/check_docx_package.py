@@ -42,7 +42,7 @@ def list_block(kind, text, *, align='', indent=0, pagebreak=False, spacing=''):
 
 def write_semantic_seed(directory):
     document_xml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body><w:p><w:r><w:t>Evidence </w:t></w:r><w:del w:id="41" w:author="Åsa" w:date="2024-02-03T04:05:06Z"><w:r><w:delText xml:space="preserve">removed &amp; old</w:delText></w:r></w:del><w:ins w:id="42" w:author="Åsa" w:date="2024-02-03T04:06:07Z"><w:r><w:t xml:space="preserve">added &lt;new&gt;</w:t></w:r></w:ins><w:r><w:endnoteReference w:id="1"/></w:r><w:sdt><w:sdtPr><w:id w:val="100001"/><w:citation/></w:sdtPr><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> CITATION key-42 \\l 1033 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(Åsa &amp; "Borg", 2024)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt><w:sdt><w:sdtPr><w:id w:val="100002"/><w:citation/></w:sdtPr><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> CITATION key-42 \\l 1033 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(Åsa &amp; "Borg", 2024)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt><m:oMath><m:r><m:t xml:space="preserve">α² + β² = γ² &amp; x &lt; 3</m:t></m:r></m:oMath><m:oMath><m:r><m:t xml:space="preserve">α² + β² = γ² &amp; x &lt; 3</m:t></m:r></m:oMath></w:p><w:sectPr/></w:body></w:document>'''
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Evidence </w:t></w:r><w:del w:id="41" w:author="Åsa" w:date="2024-02-03T04:05:06Z"><w:r><w:delText xml:space="preserve">removed &amp; old</w:delText></w:r></w:del><w:ins w:id="42" w:author="Åsa" w:date="2024-02-03T04:06:07Z"><w:r><w:t xml:space="preserve">added &lt;new&gt;</w:t></w:r></w:ins><w:hyperlink r:id="rId10"><w:ins w:id="43" w:author="Åsa" w:date="2024-02-03T04:07:08Z"><w:r><w:t xml:space="preserve">linked &lt;addition&gt;</w:t></w:r></w:ins></w:hyperlink><w:r><w:endnoteReference w:id="1"/></w:r><w:sdt><w:sdtPr><w:id w:val="100001"/><w:citation/></w:sdtPr><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> CITATION key-42 \\l 1033 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(Åsa &amp; "Borg", 2024)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt><w:sdt><w:sdtPr><w:id w:val="100002"/><w:citation/></w:sdtPr><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> CITATION key-42 \\l 1033 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(Åsa &amp; "Borg", 2024)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt><m:oMath><m:r><m:t xml:space="preserve">α² + β² = γ² &amp; x &lt; 3</m:t></m:r></m:oMath><m:oMath><m:r><m:t xml:space="preserve">α² + β² = γ² &amp; x &lt; 3</m:t></m:r></m:oMath></w:p><w:sectPr/></w:body></w:document>'''
     endnotes_xml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:endnote><w:endnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:endnote><w:endnote w:id="1"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve">Endnote &lt;Ω&gt; &amp; "proof"</w:t></w:r></w:p></w:endnote></w:endnotes>'''
     sources_xml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -51,7 +51,7 @@ def write_semantic_seed(directory):
     with zipfile.ZipFile(seed, 'w', zipfile.ZIP_DEFLATED) as archive:
         archive.writestr('word/document.xml', document_xml)
         archive.writestr('word/_rels/document.xml.rels', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/></Relationships>''')
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/><Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.invalid/revision?a=1&amp;b=2" TargetMode="External"/></Relationships>''')
         archive.writestr('word/endnotes.xml', endnotes_xml)
         archive.writestr('customXml/item1.xml', sources_xml)
         archive.writestr('customXml/itemProps1.xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -283,6 +283,10 @@ def check_package(path, *, semantic=False):
                 assert element.attrib.get(f'{W}date'), f'revision {revision_id} without date'
             settings = archive.read('word/settings.xml').decode('utf-8') if 'word/settings.xml' in name_set else ''
             endnotes = archive.read('word/endnotes.xml').decode('utf-8') if 'word/endnotes.xml' in name_set else ''
+            revision_hyperlink = any(
+                hyperlink.find(f'{W}ins') is not None and 'linked <addition>' in ''.join(hyperlink.itertext())
+                for hyperlink in document.iter(f'{W}hyperlink')
+            )
             coverage = {
                 'equations': xml.count('<m:oMath>') == 2 and xml.count('α² + β² = γ² &amp; x &lt; 3') == 2,
                 'citation_fields': xml.count('<w:citation/>') == 2 and xml.count(' CITATION key-42 \\l 1033 ') == 2,
@@ -294,7 +298,8 @@ def check_package(path, *, semantic=False):
                 'semantic_unicode_escaping': 'Åsa' in xml and '&quot;Borg&quot;' in xml,
                 'tracked_insertions': '<w:ins ' in xml and '<w:t xml:space="preserve">added &lt;new&gt;</w:t>' in xml,
                 'tracked_deletions': '<w:del ' in xml and '<w:delText xml:space="preserve">removed &amp; old</w:delText>' in xml,
-                'revision_metadata': len(revision_ids) == 2,
+                'revision_hyperlink_nesting': revision_hyperlink and 'Target="https://example.invalid/revision?a=1&amp;b=2"' in relationships,
+                'revision_metadata': len(revision_ids) == 3,
                 'revision_settings': '<w:trackRevisions/>' in settings and 'Target="settings.xml"' in relationships,
             }
         missing_coverage = sorted(name for name, present in coverage.items() if not present)

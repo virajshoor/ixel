@@ -12,6 +12,8 @@
 #include <QTextDocument>
 #include <QTimer>
 
+#include <memory>
+
 class QQuickTextDocument;
 
 class Backend : public QObject {
@@ -186,9 +188,11 @@ private:
     void handleContentsChange(int position, int charsRemoved, int charsAdded);
     QList<RevisionRange> scanRevisionRanges(int *maxId = nullptr) const;
     void refreshRevisionRanges();
-    void resetTrackedSnapshot();
-    void markInsertion(int position, int length, int revisionId);
-    void insertDeletion(int position, const QString &text, int revisionId);
+    void resetTrackedSnapshot(bool mirrorCurrent = false);
+    void markInsertion(int position, int length, int revisionId, bool updateMirror = false,
+                       const QString &continuedAuthor = QString(), const QString &continuedDate = QString());
+    void insertDeletion(int position, const QString &text, int revisionId,
+                        const QString &continuedAuthor = QString(), const QString &continuedDate = QString());
     void reinsertTrackedDeletion(int position, const QString &text);
     int uniformRevisionType(int position, int length) const;
     bool revisionRangeAtCursor(RevisionRange *result) const;
@@ -216,11 +220,17 @@ private:
     int m_imageIndex = 1;
     QTimer m_statsTimer;
     QString m_trackedRawText;
+    std::unique_ptr<QTextDocument> m_revisionMirror;
     QList<RevisionRange> m_revisionRanges;
     bool m_trackChanges = false;
     bool m_revisionAtCursor = false;
     bool m_revisionMutation = false;
     int m_nextRevisionId = 1;
+    int m_insertionContinuationId = 0;
+    int m_insertionContinuationEnd = -1;
+    int m_deletionContinuationId = 0;
+    int m_deletionContinuationStart = -1;
+    int m_deletionContinuationEnd = -1;
 
     bool m_bold = false;
     bool m_italic = false;
